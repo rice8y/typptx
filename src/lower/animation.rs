@@ -66,8 +66,7 @@ pub(super) fn combine(presentation: &mut Presentation, groups: &[Range<usize>]) 
             }
             let mut cursor = 0;
             for element in std::mem::take(&mut slide.elements) {
-                let mut key = element.clone();
-                clear_source_ids(&mut key);
+                let key = element.visual_key();
                 if let Some(offset) = slots[cursor..].iter().position(|slot| slot.key == key) {
                     cursor += offset;
                     slots[cursor].visible[step] = true;
@@ -116,17 +115,6 @@ struct Slot {
     element: Element,
     key: Element,
     visible: Vec<bool>,
-}
-
-fn clear_source_ids(element: &mut Element) {
-    match element {
-        Element::Linked { element, .. } => clear_source_ids(element),
-        Element::Group(g) => g.elements.iter_mut().for_each(clear_source_ids),
-        Element::Text(t) => t.source_id.clear(),
-        Element::Table(t) => t.source_id.clear(),
-        Element::MathSvg { source_id, .. } => source_id.clear(),
-        _ => {}
-    }
 }
 
 fn remap_target(target: &mut LinkTarget, destinations: &[usize]) {

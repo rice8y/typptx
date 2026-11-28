@@ -417,6 +417,24 @@ pub struct ObjectGroup {
 }
 
 impl Element {
+    /// Compare rendered objects independently of their compiler locations.
+    pub(crate) fn visual_key(&self) -> Self {
+        let mut key = self.clone();
+        key.clear_source_ids();
+        key
+    }
+
+    fn clear_source_ids(&mut self) {
+        match self {
+            Self::Linked { element, .. } => element.clear_source_ids(),
+            Self::Group(g) => g.elements.iter_mut().for_each(Self::clear_source_ids),
+            Self::Text(t) => t.source_id.clear(),
+            Self::Table(t) => t.source_id.clear(),
+            Self::MathSvg { source_id, .. } => source_id.clear(),
+            _ => {}
+        }
+    }
+
     pub fn bounds(&self) -> Rect {
         match self {
             Self::Linked { element, .. } => element.bounds(),
