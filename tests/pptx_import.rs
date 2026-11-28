@@ -428,6 +428,109 @@ fn invalid_relationships_and_xml_entities_are_rejected() {
 }
 
 #[test]
+fn click_visibility_and_logical_slides_survive_both_source_formats() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let world = CompilerWorld::new(
+        &root.join("powerpoint/animations.typ"),
+        Some(&root),
+        &[],
+        &[],
+    )
+    .unwrap();
+    let original = lower::convert(&world.compile().unwrap().0).unwrap();
+    let imported = pptx::read(&pptx::write(&original).unwrap()).unwrap();
+    assert!(
+        imported.diagnostics.is_empty(),
+        "{:?}",
+        imported.diagnostics
+    );
+    fn states(p: &Presentation) -> Vec<Vec<String>> {
+        p.slides
+            .iter()
+            .map(|s| {
+                let steps = s
+                    .animation
+                    .as_ref()
+                    .map_or(vec![(0..s.elements.len()).collect()], |a| {
+                        a.steps.iter().map(|s| s.visible.clone()).collect()
+                    });
+                steps
+                    .into_iter()
+                    .map(|visible: Vec<usize>| {
+                        let mut view = p.clone();
+                        view.slides = vec![s.clone()];
+                        view.slides[0].elements =
+                            visible.into_iter().map(|i| s.elements[i].clone()).collect();
+                        text(&view)
+                            .chars()
+                            .filter(|c| !c.is_whitespace() && *c != '\u{200b}')
+                            .collect::<String>()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    assert_eq!(states(&imported), states(&original));
+    for package in [
+        typst_source::SlidePackage::Touying,
+        typst_source::SlidePackage::Plain,
+    ] {
+        let (back, _) = compile_import_with(&imported, package);
+        assert_eq!(states(&back), states(&original), "{package:?}");
+        let twice = pptx::read(&pptx::write(&back).unwrap()).unwrap();
+        assert_eq!(states(&twice), states(&original), "{package:?}");
+    }
+}
+
+#[test]
+fn shared_custom_theme_and_slide_links_survive() {
+    let original = compile(
+        "#set page(background: place(top + left)[#rect(width: 720pt, height: 5pt, fill: blue)])\n#link(<destination>)[Next slide]\n#pagebreak()\nSecond slide <destination>",
+    );
+    let imported = pptx::read(&pptx::write(&original).unwrap()).unwrap();
+    let bundle = typst_source::write(&imported, "deck.assets").unwrap();
+    let theme = String::from_utf8(
+        bundle
+            .assets
+            .iter()
+            .find(|a| a.path == "deck.theme.typ")
+            .unwrap()
+            .bytes
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(theme.matches("#let layout-").count(), 1);
+    assert_eq!(bundle.source.matches("layout: layout-1").count(), 2);
+    assert!(theme.contains("#curve("));
+    for package in [
+        typst_source::SlidePackage::Touying,
+        typst_source::SlidePackage::Plain,
+    ] {
+        let (back, _) = compile_import_with(&imported, package);
+        assert_eq!(back.slides.len(), 2);
+        assert!(elements(&back).iter().any(|e| {
+            match e {
+                Element::Text(t) => t
+                    .paragraphs
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .any(|r| r.hyperlink == Some(LinkTarget::Slide(2))),
+                Element::Linked {
+                    target: LinkTarget::Slide(2),
+                    ..
+                } => true,
+                _ => false,
+            }
+        }));
+        assert!(back.slides.iter().all(|s| {
+            s.page_style
+                .as_ref()
+                .is_some_and(|s| !s.decorations.is_empty())
+        }));
+    }
+}
+
+#[test]
 fn roots_accents_scripts_and_math_decorations_remain_native() {
     let p = compile(
         "$ root(3, x) + binom(n, k) + sum_(i=1)^n i + hat(x) + overbrace(a+b) + cancel(x) + bb(R) + attach(x, tl: 2, bl: 1) $",
