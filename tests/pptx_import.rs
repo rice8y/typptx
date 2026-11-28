@@ -229,6 +229,133 @@ fn arbitrary_pptx_text_is_escaped_as_content_not_typst_code() {
 }
 
 #[test]
+fn slide_order_comes_from_relationships_not_part_names() {
+    let bytes = zip(&[
+        (
+            "_rels/.rels",
+            rels(&[("document", "officeDocument", "deck/main.xml")]),
+        ),
+        (
+            "deck/main.xml",
+            format!(
+                "<p:presentation xmlns:p=\"{P}\" xmlns:r=\"{R}\"><p:sldIdLst><p:sldId id=\"300\" r:id=\"b\"/><p:sldId id=\"257\" r:id=\"a\"/></p:sldIdLst><p:sldSz cx=\"9144000\" cy=\"6858000\"/></p:presentation>"
+            ),
+        ),
+        (
+            "deck/_rels/main.xml.rels",
+            rels(&[
+                ("a", "slide", "pages/first.xml"),
+                ("b", "slide", "pages/second%20page.xml"),
+            ]),
+        ),
+        (
+            "deck/pages/first.xml",
+            slide(&shape("Last in presentation")),
+        ),
+        (
+            "deck/pages/second page.xml",
+            slide(&shape("First in presentation")),
+        ),
+    ]);
+    let p = pptx::read(&bytes).unwrap();
+    assert_eq!(p.slides.len(), 2);
+    let label = |s: &Slide| {
+        s.elements
+            .iter()
+            .flat_map(Element::walk)
+            .filter_map(|e| {
+                if let Element::Text(t) = e {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .flat_map(|t| &t.paragraphs)
+            .flat_map(|p| &p.runs)
+            .map(|r| r.text.as_str())
+            .collect::<String>()
+    };
+    assert_eq!(label(&p.slides[0]), "First in presentation");
+    assert_eq!(label(&p.slides[1]), "Last in presentation");
+}
+
+#[test]
+fn placeholders_inherit_geometry_fonts_and_theme_colors_without_template_text() {
+    let actual = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title\"/><p:nvPr><p:ph type=\"title\" idx=\"5\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Real title</a:t></a:r></a:p></p:txBody></p:sp>";
+    let template=shape("Template text").replace("<p:nvPr/>","<p:nvPr><p:ph type=\"title\" idx=\"5\"/></p:nvPr>")
+        .replace("<a:lstStyle/>","<a:lstStyle><a:lvl1pPr><a:defRPr sz=\"2800\"><a:solidFill><a:schemeClr val=\"accent1\"><a:tint val=\"50000\"/></a:schemeClr></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>");
+    let layout = format!(
+        "<p:sldLayout xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"><p:cSld><p:spTree>{template}</p:spTree></p:cSld></p:sldLayout>"
+    );
+    let master = format!(
+        "<p:sldMaster xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"112233\"/></a:solidFill></p:bgPr></p:bg><p:spTree>{}</p:spTree></p:cSld><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz=\"3600\" b=\"1\"><a:latin typeface=\"+mj-lt\"/></a:defRPr></a:lvl1pPr></p:titleStyle></p:txStyles></p:sldMaster>",
+        shape("Master label")
+    );
+    let theme = format!(
+        "<a:theme xmlns:a=\"{A}\"><a:themeElements><a:clrScheme name=\"Test\"><a:accent1><a:srgbClr val=\"ABCDEF\"/></a:accent1></a:clrScheme><a:fontScheme name=\"Test\"><a:majorFont><a:latin typeface=\"Libertinus Serif\"/></a:majorFont><a:minorFont><a:latin typeface=\"Arial\"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"
+    );
+    let bytes = fixture(
+        actual,
+        vec![
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                rels(&[("layout", "slideLayout", "../slideLayouts/layout.xml")]),
+            ),
+            ("ppt/slideLayouts/layout.xml", layout),
+            (
+                "ppt/slideLayouts/_rels/layout.xml.rels",
+                rels(&[("master", "slideMaster", "../slideMasters/master.xml")]),
+            ),
+            ("ppt/slideMasters/master.xml", master),
+            (
+                "ppt/slideMasters/_rels/master.xml.rels",
+                rels(&[("theme", "theme", "../theme/custom.xml")]),
+            ),
+            ("ppt/theme/custom.xml", theme),
+        ],
+    );
+    let p = pptx::read(&bytes).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert_eq!(p.slides[0].background, Some([17, 34, 51, 255]));
+    assert!(!text(&p).contains("Template text"));
+    let title = elements(&p)
+        .into_iter()
+        .find_map(|e| {
+            if let Element::Text(t) = e {
+                (t.paragraphs[0].runs[0].text == "Real title").then_some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        title.bounds,
+        Rect {
+            x: 10.,
+            y: 20.,
+            width: 300.,
+            height: 100.
+        }
+    );
+    assert_eq!(title.paragraphs[0].runs[0].style.size, 28.);
+    assert_eq!(
+        title.paragraphs[0].runs[0].style.color,
+        [213, 230, 247, 255]
+    );
+    assert!(title.paragraphs[0].runs[0].style.bold);
+    let (back, source) = compile_import(&p);
+    assert_eq!(text(&back).matches("Master label").count(), 1);
+    assert!(source.contains("layout: layout-1"));
+    let bundle = typst_source::write(&p, "deck.assets").unwrap();
+    let theme = bundle
+        .assets
+        .iter()
+        .find(|a| a.path == "deck.theme.typ")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&theme.bytes).contains("background: ["));
+}
+
+#[test]
 fn merged_cells_and_transformed_vectors_stay_editable() {
     let p = compile(
         "#table(columns: (100pt, 100pt), rows: (35pt, 35pt), inset: 4pt, table.cell(colspan: 2, fill: yellow)[Merged], [Left], [Right])\n#v(30pt)\n#rotate(25deg)[#rect(width: 80pt, height: 30pt, fill: blue)]",
@@ -270,6 +397,34 @@ fn pictures_keep_original_bytes_in_generated_assets() {
             .iter()
             .any(|e| matches!(e,Element::Picture{alt:Some(alt),..} if alt=="Original image"))
     );
+}
+
+#[test]
+fn invalid_relationships_and_xml_entities_are_rejected() {
+    let bytes = zip(&[(
+        "_rels/.rels",
+        rels(&[("document", "officeDocument", "../../outside.xml")]),
+    )]);
+    assert!(
+        pptx::read(&bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("escapes")
+    );
+    let bytes = zip(&[
+        (
+            "_rels/.rels",
+            rels(&[("document", "officeDocument", "ppt/presentation.xml")]),
+        ),
+        (
+            "ppt/presentation.xml",
+            format!(
+                "<!DOCTYPE p:presentation [<!ENTITY external SYSTEM \"file:///etc/passwd\">]><p:presentation xmlns:p=\"{P}\">&external;</p:presentation>"
+            ),
+        ),
+    ]);
+    assert!(pptx::read(&bytes).is_err());
+    assert!(typst_source::write(&compile("Text"), "../escape").is_err());
 }
 
 #[test]
