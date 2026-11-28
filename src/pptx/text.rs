@@ -734,17 +734,22 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
                 }),
                 vertical: block.vertical.as_deref().map(enumeration),
                 wrap: Some(enumeration(if block.wrap { "square" } else { "none" })),
-                left_inset: Some(coordinate32(block.bounds.x - bounds.x)),
-                top_inset: Some(coordinate32(block.bounds.y - bounds.y)),
-                right_inset: Some(coordinate32(bounds.right() - block.bounds.right())),
-                bottom_inset: Some(coordinate32(bounds.bottom() - block.bounds.bottom())),
+                left_inset: Some(coordinate32(block.bounds.x - bounds.x + block.inset[3])),
+                top_inset: Some(coordinate32(block.bounds.y - bounds.y + block.inset[0])),
+                right_inset: Some(coordinate32(
+                    bounds.right() - block.bounds.right() + block.inset[1],
+                )),
+                bottom_inset: Some(coordinate32(
+                    bounds.bottom() - block.bounds.bottom() + block.inset[2],
+                )),
                 horizontal_overflow: block.clip.map(|_| enumeration("clip")),
                 vertical_overflow: block.clip.map(|_| enumeration("clip")),
-                anchor: Some(enumeration(if block.role == "equation" {
-                    "ctr"
-                } else {
-                    "t"
-                })),
+                anchor: Some(enumeration(
+                    block
+                        .vertical_alignment
+                        .as_deref()
+                        .unwrap_or(if block.role == "equation" { "ctr" } else { "t" }),
+                )),
                 body_properties_choice1: Some(block.font_scale.map_or(
                     a::BodyPropertiesChoice::NoAutoFit,
                     |scale| {
