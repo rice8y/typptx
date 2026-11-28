@@ -99,7 +99,9 @@ tools/powerpoint_roundtrip.ps1 -Presentation build/qa/input.pptx `
   -OutputDirectory build/office-run
 ```
 
-The [CI workflow](../.github/workflows/ci.yml) runs the Rust and Python tests and builds the packaged crate on pull requests across macOS (Apple Silicon and Intel), Linux, and Windows. Touying, Polylux, and Diatypst fixtures run in the ordinary Rust suite; their pinned Typst packages are downloaded on first use and cached. Hosted runners do not run PowerPoint. The private-document corpus remains opt-in.
+The [CI workflow](../.github/workflows/ci.yml) runs the complete Rust and Python test suites on Linux for pull requests. Pushes to `main` also run Rust tests on macOS (Apple Silicon and Intel) and Windows, and verify the packaged crate once on Linux. Manual runs can select all platforms or a single platform. A new revision cancels older CI runs for the same PR or branch, and Rust dependencies are cached even when tests fail.
+
+Touying, Polylux, and Diatypst fixtures run in the ordinary Rust suite; their pinned Typst packages are downloaded on first use and cached. Hosted runners do not run PowerPoint. The private-document corpus remains opt-in.
 
 Run the PowerPoint script locally in an interactive Windows desktop session with licensed PowerPoint and the required fonts installed. The COM runner needs validation on the configured Windows/Office environment before treating its output as a baseline.
 

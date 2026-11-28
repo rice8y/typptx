@@ -2,27 +2,50 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to test
+        type: choice
+        default: all
+        options:
+          - all
+          - linux-x86_64
+          - macos-arm64
+          - macos-x86_64
+          - windows-x86_64
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.platform || 'default' }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Test (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ fromJSON('{
+        "linux-x86_64": "ubuntu-22.04",
+        "macos-arm64": "macos-15",
+        "macos-x86_64": "macos-15-intel",
+        "windows-x86_64": "windows-2022"
+      }')[matrix.platform] }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-arm64
-            runner: macos-15
-          - platform: macos-x86_64
-            runner: macos-15-intel
-          - platform: linux-x86_64
-            runner: ubuntu-22.04
-          - platform: windows-x86_64
-            runner: windows-2022
+        # PRs run the complete suite once. Main and manual runs retain native
+        # platform coverage; a manual run can also target one failing platform.
+        platform: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' && '["linux-x86_64"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform != 'all' && format('["{0}"]', inputs.platform) ||
+            '["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]'
+          ) }}
     defaults:
       run:
         shell: bash
@@ -36,6 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: test-${{ matrix.platform }}
+          cache-on-failure: true
       - uses: actions/cache@v4
         with:
           path: |
@@ -45,6 +69,7 @@ jobs:
           key: typst-packages-${{ runner.os }}-${{ hashFiles('tests/fixtures/**/*.typ') }}
           restore-keys: typst-packages-${{ runner.os }}-
       - uses: actions/setup-python@v6
+        if: runner.os == 'Linux'
         with:
           python-version: '3.12'
       - name: Install Linux build dependencies and test fonts
@@ -55,8 +80,10 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --all-targets --no-fail-fast
       - name: Verify the published crate builds with bundled HarfBuzz
+        if: github.event_name != 'pull_request' && runner.os == 'Linux'
         run: cargo package --locked
       - name: Run Python tests
+        if: runner.os == 'Linux'
         run: python -m unittest discover -s tools -p 'test_*.py'
       - name: Parse the optional Office runner without launching Office
         if: runner.os == 'Windows'
