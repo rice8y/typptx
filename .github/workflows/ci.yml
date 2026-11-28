@@ -1,27 +1,34 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
+    inputs:
+      platform:
+        description: Platform to test, or all for release verification
+        type: string
+        default: linux-x86_64
+      verify_package:
+        description: Build the packaged crate on Linux before release
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       platform:
         description: Platform to test
         type: choice
-        default: all
+        default: linux-x86_64
         options:
-          - all
           - linux-x86_64
           - macos-arm64
           - macos-x86_64
           - windows-x86_64
+          - all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.platform || 'default' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform }}
   cancel-in-progress: true
 
 jobs:
@@ -38,13 +45,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PRs run the complete suite once. Main and manual runs retain native
-        # platform coverage; a manual run can also target one failing platform.
+        # Release verification explicitly selects all platforms. Manual runs
+        # default to Linux and can target a single failing platform.
         platform: >-
           ${{ fromJSON(
-            github.event_name == 'pull_request' && '["linux-x86_64"]' ||
-            github.event_name == 'workflow_dispatch' && inputs.platform != 'all' && format('["{0}"]', inputs.platform) ||
-            '["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]'
+            inputs.platform == 'all' && '["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]' ||
+            format('["{0}"]', inputs.platform || 'linux-x86_64')
           ) }}
     defaults:
       run:
@@ -80,7 +86,7 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --all-targets --no-fail-fast
       - name: Verify the published crate builds with bundled HarfBuzz
-        if: github.event_name != 'pull_request' && runner.os == 'Linux'
+        if: inputs.verify_package && runner.os == 'Linux'
         run: cargo package --locked
       - name: Run Python tests
         if: runner.os == 'Linux'

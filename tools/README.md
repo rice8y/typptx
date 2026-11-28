@@ -99,7 +99,7 @@ tools/powerpoint_roundtrip.ps1 -Presentation build/qa/input.pptx `
   -OutputDirectory build/office-run
 ```
 
-The [CI workflow](../.github/workflows/ci.yml) runs the complete Rust and Python test suites on Linux for pull requests. Pushes to `main` also run Rust tests on macOS (Apple Silicon and Intel) and Windows, and verify the packaged crate once on Linux. Manual runs can select all platforms or a single platform. A new revision cancels older CI runs for the same PR or branch, and Rust dependencies are cached even when tests fail.
+Pull requests and pushes to `main` do not run CI. The [release workflow](../.github/workflows/release.yml), triggered by a version tag, calls the reusable [CI workflow](../.github/workflows/ci.yml) to run Rust tests on all four platforms, Python tests on Linux, and verify the packaged crate once on Linux before building release binaries. Manual CI runs default to Linux and can select another platform or all platforms. A new CI run cancels an older run for the same workflow, ref, and platform selection, and Rust dependencies are cached even when tests fail.
 
 Touying, Polylux, and Diatypst fixtures run in the ordinary Rust suite; their pinned Typst packages are downloaded on first use and cached. Hosted runners do not run PowerPoint. The private-document corpus remains opt-in.
 
