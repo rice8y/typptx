@@ -263,7 +263,10 @@ fn list_style(block: &TextBlock, rels: &Relationships) -> a::ListStyle {
             .unwrap_or(&block.paragraphs[0]);
         let mut p = source.clone();
         p.level = level;
-        p.margin_left += 18. * (f64::from(level) - f64::from(source.level));
+        // A continued nested item can be the first paragraph in this box.
+        // Synthesized parent-level defaults cannot have negative margins.
+        p.margin_left =
+            (p.margin_left + 18. * (f64::from(level) - f64::from(source.level))).max(0.);
         if let Some(Bullet::Number { start, .. }) = &mut p.bullet {
             *start = None;
         }
