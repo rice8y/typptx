@@ -2,6 +2,7 @@
 mod geometry;
 mod math;
 mod package;
+mod table;
 mod text;
 mod theme;
 
@@ -625,10 +626,14 @@ fn read_element<'a>(
             let data = child(node, "graphic")
                 .and_then(|n| child(n, "graphicData"))
                 .context("graphic frame has no data")?;
-            bail!(
-                "unsupported graphic frame: {}",
-                data.attribute("uri").unwrap_or("unknown")
-            );
+            if let Some(table) = child(data, "tbl") {
+                vec![Element::Table(table::read(ctx, table, bounds)?)]
+            } else {
+                bail!(
+                    "unsupported graphic frame: {}",
+                    data.attribute("uri").unwrap_or("unknown")
+                );
+            }
         }
         _ => unreachable!(),
     };
