@@ -1,6 +1,7 @@
 use std::{
     fs,
     io::{Cursor, Write},
+    process::Command,
 };
 use typptx::{ir::*, lower, pptx, typst_source, world::CompilerWorld};
 
@@ -226,6 +227,55 @@ fn arbitrary_pptx_text_is_escaped_as_content_not_typst_code() {
     let (back, _) = compile_import(&p);
     assert_eq!(back.slides.len(), 1);
     assert!(text(&back).contains("#panic(\"injected\") [x] $x$ & 日本語"));
+}
+
+#[test]
+fn cli_detects_pptx_and_preserves_existing_outputs_on_unsupported_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.PPTX");
+    fs::write(&input, fixture(&shape("Editable text"), vec![])).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(dir.path().join("input.typ").exists());
+    let chart = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"3\" name=\"Chart\"/></p:nvGraphicFramePr><p:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"1270000\"/></p:xfrm><a:graphic><a:graphicData uri=\"unsupported-chart\"/></a:graphic></p:graphicFrame>";
+    fs::write(&input, fixture(chart, vec![])).unwrap();
+    let output = dir.path().join("existing.typ");
+    fs::write(&output, "Keep this source").unwrap();
+    let report = dir.path().join("report.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .arg("--report")
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read_to_string(&output).unwrap(), "Keep this source");
+    assert!(
+        fs::read_to_string(report)
+            .unwrap()
+            .contains("unsupported_pptx_object")
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .arg("--skip-unsupported")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]
@@ -528,6 +578,27 @@ fn shared_custom_theme_and_slide_links_survive() {
                 .is_some_and(|s| !s.decorations.is_empty())
         }));
     }
+}
+
+#[test]
+fn conflicting_theme_and_report_paths_leave_existing_files_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("deck.pptx");
+    fs::write(&input, fixture(&shape("Hello"), vec![])).unwrap();
+    let output = dir.path().join("deck.typ");
+    let theme = dir.path().join("deck.theme.typ");
+    fs::write(&output, "existing source").unwrap();
+    fs::write(&theme, "existing theme").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&input)
+        .arg("--report")
+        .arg(&theme)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("distinct"));
+    assert_eq!(fs::read_to_string(output).unwrap(), "existing source");
+    assert_eq!(fs::read_to_string(theme).unwrap(), "existing theme");
 }
 
 #[test]
