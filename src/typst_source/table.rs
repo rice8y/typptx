@@ -1,0 +1,55 @@
+use super::{Writer, brush, number, stroke};
+use crate::ir::*;
+use anyhow::Result;
+
+impl Writer {
+    pub(super) fn table(&mut self, table: &Table) -> Result<String> {
+        let tracks = |values: &[f64]| {
+            values
+                .iter()
+                .map(|v| format!("{}pt,", number(*v)))
+                .collect::<String>()
+        };
+        let mut entries = Vec::new();
+        for cell in &table.cells {
+            let content = self.paragraphs(&cell.paragraphs, 1., true)?;
+            let vertical = match cell.vertical_alignment.as_str() {
+                "ctr" => "horizon",
+                "b" => "bottom",
+                _ => "top",
+            };
+            let fill = cell.fill.as_ref().map_or("none".into(), brush);
+            let [top, right, bottom, left] = cell.text_inset;
+            entries.push(format!("table.cell(x: {}, y: {}, colspan: {}, rowspan: {}, fill: {fill}, align: left + {vertical}, inset: (top: {}pt, right: {}pt, bottom: {}pt, left: {}pt))[{content}]",
+                cell.column,cell.row,cell.column_span,cell.row_span,number(top),number(right),number(bottom),number(left)));
+        }
+        for (r, row) in table.horizontal_borders.iter().enumerate() {
+            for (c, line) in row.iter().enumerate() {
+                if let Some(line) = line {
+                    entries.push(format!(
+                        "table.hline(y: {r}, start: {c}, end: {}, stroke: {})",
+                        c + 1,
+                        stroke(line)
+                    ));
+                }
+            }
+        }
+        for (r, row) in table.vertical_borders.iter().enumerate() {
+            for (c, line) in row.iter().enumerate() {
+                if let Some(line) = line {
+                    entries.push(format!(
+                        "table.vline(x: {c}, start: {r}, end: {}, stroke: {})",
+                        r + 1,
+                        stroke(line)
+                    ));
+                }
+            }
+        }
+        Ok(format!(
+            "#table(columns: ({}), rows: ({}), stroke: none, inset: 0pt,\n  {}\n)",
+            tracks(&table.column_widths),
+            tracks(&table.row_heights),
+            entries.join(",\n  ")
+        ))
+    }
+}

@@ -6,9 +6,11 @@ mod drawing;
 mod masters;
 mod math;
 mod package;
+mod read;
 mod table;
 mod text;
 pub use package::write;
+pub use read::read;
 
 use crate::ir::*;
 use anyhow::{Result, ensure};

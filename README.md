@@ -1,17 +1,11 @@
 # <img src="assets/logo.svg" alt="Typptx" width="100%">
 
-Typptx is a command-line tool that converts Typst to PowerPoint with editable text, lists, tables, equations, and vector shapes.
+Typptx is a command-line tool that converts between Typst and PowerPoint with editable text, lists, tables, equations, and vector shapes.
 
-Typptx has the following features:
-
-- Editable text, lists, and tables
 - Native click animations for Touying and Polylux overlays
-- Shared Typst page decorations in editable slide masters, including custom themes
-- Editable vector shapes from Typst and CeTZ drawings
-- Editable Office Math or Typst-rendered SVG equations
+- Shared slide masters and generated Touying themes
 - SVG and PDF images with vector graphics preserved
-- Hyperlinks and speaker notes
-- Font embedding with support for variable fonts
+- Hyperlinks, speaker notes, and embedded fonts
 
 ## Installation
 
@@ -43,6 +37,8 @@ cargo install --path . --locked
 
 ```sh
 typptx slides.typ -o slides.pptx
+# Reverse conversion (Touying by default)
+typptx slides.pptx -o imported.typ
 ```
 
 | Option | Description |
@@ -56,27 +52,28 @@ typptx slides.typ -o slides.pptx
 | `--report PATH` | JSON diagnostics |
 | `--strict` | Fail on any diagnostic |
 | `--allow-image-fallback` | Export only unsupported content as images and report each fallback |
+| `--typst-format touying\|plain` | PPTX input: Touying custom theme (default) or package-free Typst |
+| `--skip-unsupported` | PPTX input: explicitly permit omissions reported in diagnostics |
 
 See `typptx --help` for all options.
 
+### PowerPoint to Typst
+
+Importing `slides.pptx` creates `slides.typ`, `slides.theme.typ`, and any required assets in `slides.assets/`. Keep these files together. The default **Touying 0.8.0** theme reuses backgrounds and decorations from the PowerPoint masters and layouts.
+
+Use `--typst-format plain` for standalone Typst pages. Load extracted fonts with `--font-path slides.assets/fonts` when compiling.
+
 ### Themes and slide masters
 
-Typst page backgrounds and repeated page decorations automatically become native PowerPoint slide masters. Extraction uses Typst's semantic header, footer, background, and foreground tags, so ordinary `set page(...)` settings and custom templates work without package-specific theme support. Slides with the same background and shared decorations use the same master, which you can edit in **View → Slide Master**.
-
-Changing titles, slide numbers, navigation indicators, and decorations that overlap earlier slide content stay on their individual slides to preserve their content and stacking order. Simple footer labels separated by `h(1fr)` can be shared independently of the slide counter. Artwork placed in ordinary body content and more complex paragraphs that mix fixed and changing content remain on each slide. Overlay boundaries come from the animation metadata reader; repeated steps within one logical slide do not establish a shared label.
-
-Regression tests cover plain Typst, custom templates, Touying's built-in themes, Diatypst's `normal` and `full` themes, and Polylux's Metropolis, Friendly, and Rectangles templates.
+Repeated Typst backgrounds and page decorations become shared PowerPoint slide masters, editable under **View → Slide Master**. This works with `set page(...)` and custom templates. Slide-specific or overlapping decorations stay on individual slides.
 
 ## Limitations
 
-- Layout may differ from Typst; all pages must have the same dimensions.
-- Centered or complex lists use separate text boxes without automatic renumbering. Complex table cells may also use separate objects.
-- Inline graphics and highlights do not follow text edits.
-- Rotated and simple horizontally reflected tables use editable text and shapes instead of table cells.
-- Other table transforms and some equations require image fallback. Enable it with `--allow-image-fallback`.
-- Fonts that cannot be embedded must be installed locally.
-- Animations use discrete states. Changed content uses separate objects that overlap in editing and print views and must be edited independently.
-- Links target slides, not individual animation steps.
+- Layout may change. All pages must have the same dimensions, and fonts that cannot be embedded must be installed locally.
+- Complex lists, tables, and transformed content may use separate objects or require `--allow-image-fallback`.
+- Inline graphics and changed animation states may need separate edits.
+- PPTX import uses fixed coordinates and does not recover original Typst macros.
+- Unsupported PPTX objects stop conversion. Use `--report` for details or `--skip-unsupported` to omit them.
 
 ## License
 

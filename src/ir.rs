@@ -310,6 +310,12 @@ pub struct ParagraphLine {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TextBlock {
+    /// Text-frame margins in top, right, bottom, left order.
+    #[serde(default)]
+    pub inset: [f64; 4],
+    /// DrawingML vertical anchoring; absent uses the export role's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_alignment: Option<String>,
     /// Mirror the glyphs as well as their enclosing horizontal reflection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror_x: bool,
