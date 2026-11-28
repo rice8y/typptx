@@ -1,0 +1,473 @@
+use super::{Context, math, package::*};
+use crate::ir::*;
+use anyhow::{Result, ensure};
+use roxmltree::Node;
+
+pub(super) fn base_style(ctx: &Context<'_>) -> TextStyle {
+    TextStyle {
+        rtl: false,
+        font: ctx.theme.minor.clone(),
+        pitch_family: 0,
+        size: 18.,
+        baseline: 0.,
+        kerning: true,
+        letter_spacing: 0.,
+        bold: false,
+        italic: false,
+        underline: false,
+        strike: false,
+        color: [0, 0, 0, 255],
+        fill: None,
+        outline: None,
+        language: "en".into(),
+    }
+}
+
+pub(super) fn block<'a>(
+    ctx: &mut Context<'_>,
+    layers: &[Node<'a, 'a>],
+    roots: &[Node<'a, 'a>],
+    bounds: Rect,
+) -> Result<TextBlock> {
+    let shape = *layers.last().unwrap();
+    let body = child(shape, "txBody").unwrap();
+    let role = layers
+        .iter()
+        .rev()
+        .find_map(|n| descendant(*n, "ph").and_then(|n| n.attribute("type")))
+        .unwrap_or("body");
+    let mut styles = Vec::new();
+    for root in roots {
+        if root.tag_name().name() == "txStyles" {
+            let style = match role {
+                "title" | "ctrTitle" => "titleStyle",
+                "body" | "obj" | "subTitle" => "bodyStyle",
+                _ => "otherStyle",
+            };
+            if let Some(n) = child(*root, style) {
+                styles.push(n);
+            }
+        } else {
+            styles.push(*root);
+        }
+    }
+    let mut inset = [3.6, 7.2, 3.6, 7.2];
+    let mut wrap = true;
+    let mut anchor = None;
+    let mut vertical = None;
+    let mut scale = None;
+    let mut base = base_style(ctx);
+    for layer in layers {
+        if let Some(style) = child(*layer, "style").and_then(|n| child(n, "fontRef")) {
+            base.font = if style.attribute("idx") == Some("major") {
+                ctx.theme.major.clone()
+            } else {
+                ctx.theme.minor.clone()
+            };
+            if let Some(color) = ctx.theme.color(style, None) {
+                base.color = color;
+            }
+        }
+        if let Some(body) = child(*layer, "txBody") {
+            if let Some(list) = child(body, "lstStyle") {
+                styles.push(list);
+            }
+            if let Some(p) = child(body, "bodyPr") {
+                for (i, key) in ["tIns", "rIns", "bIns", "lIns"].iter().enumerate() {
+                    if p.attribute(*key).is_some() {
+                        inset[i] = number(p, key, 0.) / 12700.;
+                    }
+                }
+                if let Some(v) = p.attribute("wrap") {
+                    wrap = v != "none";
+                }
+                if let Some(v) = p.attribute("anchor") {
+                    anchor = Some(v.into());
+                }
+                if let Some(v) = p.attribute("vert").filter(|v| *v != "horz") {
+                    vertical = Some(v.into());
+                }
+                if let Some(fit) = child(p, "normAutofit") {
+                    scale = Some(percent(fit, "fontScale", 1.).clamp(0.01, 10.));
+                }
+                if number(p, "numCol", 1.) > 1. {
+                    ctx.issue(
+                        "unsupported_pptx_text",
+                        "Text frames with multiple columns are unsupported.",
+                    );
+                }
+                if number(p, "rot", 0.).abs() > 0. {
+                    ctx.issue(
+                        "unsupported_pptx_text",
+                        "Independent text-body rotation is unsupported.",
+                    );
+                }
+                if child(p, "prstTxWarp")
+                    .is_some_and(|n| n.attribute("prst") != Some("textNoShape"))
+                {
+                    ctx.issue(
+                        "unsupported_pptx_text",
+                        "Warped WordArt text is unsupported.",
+                    );
+                }
+            }
+        }
+    }
+    ensure!(
+        vertical
+            .as_deref()
+            .is_none_or(|v| matches!(v, "horz" | "vert" | "vert270")),
+        "unsupported vertical text orientation"
+    );
+    let paragraphs = paragraphs(ctx, body, &styles, Some(base))?;
+    let role = if paragraphs.iter().any(|p| p.bullet.is_some()) {
+        "list"
+    } else if matches!(role, "title" | "ctrTitle") {
+        "heading"
+    } else {
+        "text"
+    };
+    Ok(TextBlock {
+        inset,
+        vertical_alignment: anchor,
+        mirror_x: false,
+        vertical,
+        clip: None,
+        font_scale: scale,
+        source_id: ctx.source.clone(),
+        role: role.into(),
+        bounds,
+        paragraphs,
+        wrap,
+    })
+}
+
+pub(super) fn paragraphs<'a>(
+    ctx: &mut Context<'_>,
+    body: Node<'a, 'a>,
+    defaults: &[Node<'a, 'a>],
+    base: Option<TextStyle>,
+) -> Result<Vec<Paragraph>> {
+    let mut out = Vec::new();
+    for p in children(body, "p") {
+        let local = child(p, "pPr");
+        let level = local.map_or(0., |n| number(n, "lvl", 0.)).clamp(0., 8.) as u8;
+        let key = format!("lvl{}pPr", level + 1);
+        let mut props = Vec::new();
+        for node in defaults.iter().copied().chain(child(body, "lstStyle")) {
+            if node.tag_name().name() == "pPr" {
+                props.push(node);
+            } else {
+                if let Some(n) = child(node, "defPPr") {
+                    props.push(n);
+                }
+                if let Some(n) = child(node, &key) {
+                    props.push(n);
+                }
+            }
+        }
+        props.extend(local);
+        let mut style = base.clone().unwrap_or_else(|| base_style(ctx));
+        for prop in &props {
+            if let Some(r) = child(*prop, "defRPr") {
+                apply_style(ctx, &mut style, r);
+            }
+        }
+        let mut runs = Vec::new();
+        for node in p
+            .children()
+            .filter(|n| n.is_element() && !matches!(n.tag_name().name(), "pPr" | "endParaRPr"))
+        {
+            inline(ctx, node, &style, &mut runs)?;
+        }
+        if runs.is_empty() {
+            if let Some(end) = child(p, "endParaRPr") {
+                apply_style(ctx, &mut style, end);
+            }
+            runs.push(run(String::new(), style.clone()));
+        }
+        let size = runs.iter().map(|r| r.style.size).fold(style.size, f64::max);
+        let mut paragraph = Paragraph {
+            rtl: false,
+            margin_right: 0.,
+            runs,
+            lines: Vec::new(),
+            level,
+            bullet: None,
+            margin_left: 0.,
+            indent: 0.,
+            alignment: "l".into(),
+            line_spacing: size * 1.2,
+            space_before: 0.,
+            space_after: 0.,
+            tab_stops: Vec::new(),
+            break_latin: false,
+        };
+        for prop in &props {
+            if let Some(v) = prop.attribute("algn") {
+                paragraph.alignment = v.into();
+            }
+            if prop.attribute("marL").is_some() {
+                paragraph.margin_left = number(*prop, "marL", 0.) / 12700.;
+            }
+            if prop.attribute("marR").is_some() {
+                paragraph.margin_right = number(*prop, "marR", 0.) / 12700.;
+            }
+            if prop.attribute("indent").is_some() {
+                paragraph.indent = number(*prop, "indent", 0.) / 12700.;
+            }
+            if prop.attribute("rtl").is_some() {
+                paragraph.rtl = boolean(*prop, "rtl", false);
+            }
+            if prop.attribute("latinLnBrk").is_some() {
+                paragraph.break_latin = boolean(*prop, "latinLnBrk", false);
+            }
+            for (key, slot, baseline) in [
+                ("lnSpc", &mut paragraph.line_spacing, size * 1.2),
+                ("spcBef", &mut paragraph.space_before, size),
+                ("spcAft", &mut paragraph.space_after, size),
+            ] {
+                if let Some(n) = child(*prop, key) {
+                    if let Some(n) = child(n, "spcPts") {
+                        *slot = number(n, "val", 0.) / 100.;
+                    } else if let Some(n) = child(n, "spcPct") {
+                        *slot = percent(n, "val", 1.) * baseline;
+                    }
+                }
+            }
+            if let Some(tabs) = child(*prop, "tabLst") {
+                paragraph.tab_stops = children(tabs, "tab")
+                    .map(|t| number(t, "pos", 0.) / 12700.)
+                    .collect();
+                if children(tabs, "tab").next().is_some() {
+                    ctx.issue(
+                        "pptx_tabs",
+                        "Tab stops are approximated as fixed spacing in generated Typst.",
+                    );
+                }
+            }
+        }
+        paragraph.bullet = bullet(ctx, &props, &style)?;
+        if paragraph.rtl {
+            std::mem::swap(&mut paragraph.margin_left, &mut paragraph.margin_right);
+        }
+        out.push(paragraph);
+    }
+    Ok(out)
+}
+
+fn run(text: String, style: TextStyle) -> Run {
+    Run {
+        text,
+        style,
+        hyperlink: None,
+        math: None,
+        math_inline: false,
+        advances: Vec::new(),
+        source_line: 0,
+        source_width: None,
+    }
+}
+
+fn inline(
+    ctx: &mut Context<'_>,
+    node: Node<'_, '_>,
+    base: &TextStyle,
+    out: &mut Vec<Run>,
+) -> Result<()> {
+    match node.tag_name().name() {
+        "r" | "fld" => {
+            let mut style = base.clone();
+            let properties = child(node, "rPr");
+            if let Some(p) = properties {
+                apply_style(ctx, &mut style, p);
+            }
+            let text = children(node, "t").filter_map(|t| t.text()).collect();
+            let mut r = run(text, style);
+            r.hyperlink = properties
+                .and_then(|p| child(p, "hlinkClick"))
+                .and_then(|n| ctx.hyperlink(n));
+            out.push(r);
+        }
+        "br" => out.push(run("\n".into(), base.clone())),
+        "m" | "oMath" | "oMathPara" => {
+            let math_node = if matches!(node.tag_name().name(), "oMath" | "oMathPara") {
+                Some(node)
+            } else {
+                descendant(node, "oMathPara").or_else(|| descendant(node, "oMath"))
+            };
+            if let Some(n) = math_node {
+                match math::read(n) {
+                    Ok(m) => {
+                        let mut style = base.clone();
+                        if let Some(props) = descendant(n, "rPr").filter(|n| {
+                            n.tag_name()
+                                .namespace()
+                                .is_some_and(|s| s.contains("drawingml"))
+                        }) {
+                            apply_style(ctx, &mut style, props);
+                        }
+                        let mut r = run(crate::math::plain(&m), style);
+                        r.math = Some(m);
+                        r.math_inline = n.tag_name().name() != "oMathPara";
+                        out.push(r);
+                    }
+                    Err(e) => ctx.issue("unsupported_pptx_math", format!("{e:#}")),
+                }
+            } else {
+                ctx.issue("unsupported_pptx_math", "Unrecognized Office Math wrapper");
+            }
+        }
+        "AlternateContent" => {
+            let branch = child(node, "Choice").or_else(|| child(node, "Fallback"));
+            if let Some(branch) = branch {
+                for n in branch.children().filter(|n| n.is_element()) {
+                    inline(ctx, n, base, out)?;
+                }
+            }
+        }
+        _ => ctx.issue(
+            "unsupported_pptx_text",
+            format!("Unknown text content: {}", node.tag_name().name()),
+        ),
+    }
+    Ok(())
+}
+
+pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<'_, '_>) {
+    if p.attribute("sz").is_some() {
+        style.size = (number(p, "sz", 1800.) / 100.).clamp(0.01, 4000.);
+    }
+    if p.attribute("b").is_some() {
+        style.bold = boolean(p, "b", false);
+    }
+    if p.attribute("i").is_some() {
+        style.italic = boolean(p, "i", false);
+    }
+    if let Some(v) = p.attribute("u") {
+        style.underline = v != "none";
+    }
+    if let Some(v) = p.attribute("strike") {
+        style.strike = v != "noStrike";
+    }
+    if p.attribute("kern").is_some() {
+        style.kerning = number(p, "kern", 0.) > 0. && number(p, "kern", 0.) / 100. <= style.size;
+    }
+    if p.attribute("spc").is_some() {
+        style.letter_spacing = number(p, "spc", 0.) / 100.;
+    }
+    if p.attribute("baseline").is_some() {
+        style.baseline = percent(p, "baseline", 0.) * style.size;
+    }
+    if let Some(v) = p.attribute("lang") {
+        style.language = v.into();
+    }
+    if let Some(font) = child(p, "latin")
+        .or_else(|| child(p, "ea"))
+        .or_else(|| child(p, "cs"))
+    {
+        if let Some(name) = font.attribute("typeface") {
+            style.font = ctx.theme.font(name);
+        }
+        style.pitch_family = number(font, "pitchFamily", 0.) as u8;
+    }
+    if let Some(brush) = ctx.theme.brush(p, None) {
+        if let Brush::Solid { color } = brush {
+            style.color = color;
+            style.fill = None;
+        } else {
+            style.fill = Some(brush);
+        }
+    }
+    if child(p, "noFill").is_some() {
+        style.color = [0; 4];
+        style.fill = None;
+    }
+    if let Some(line) = child(p, "ln") {
+        style.outline = ctx.theme.stroke(line, None);
+    }
+    if let Some(rtl) = child(p, "rtl") {
+        style.rtl = boolean(rtl, "val", true);
+    }
+    if p.attribute("cap").is_some_and(|v| v != "none") {
+        ctx.issue(
+            "unsupported_pptx_text",
+            "Automatic capitalization/small caps are unsupported.",
+        );
+    }
+}
+
+fn bullet(
+    ctx: &mut Context<'_>,
+    props: &[Node<'_, '_>],
+    style: &TextStyle,
+) -> Result<Option<Bullet>> {
+    let choice = props.iter().rev().find_map(|p| {
+        p.children().find(|n| {
+            matches!(
+                n.tag_name().name(),
+                "buNone" | "buChar" | "buAutoNum" | "buBlip"
+            )
+        })
+    });
+    let Some(choice) = choice else {
+        return Ok(None);
+    };
+    if choice.tag_name().name() == "buNone" {
+        return Ok(None);
+    }
+    let mut font = style.font.clone();
+    let mut size = style.size;
+    let mut color = style.color;
+    for p in props {
+        if let Some(n) = child(*p, "buFont") {
+            font = ctx.theme.font(n.attribute("typeface").unwrap_or(""));
+        }
+        if let Some(n) = child(*p, "buSzPts") {
+            size = number(n, "val", style.size * 100.) / 100.;
+        }
+        if let Some(n) = child(*p, "buSzPct") {
+            size = percent(n, "val", 1.) * style.size;
+        }
+        if child(*p, "buSzTx").is_some() {
+            size = style.size;
+        }
+        if child(*p, "buFontTx").is_some() {
+            font = style.font.clone();
+        }
+        if let Some(n) = child(*p, "buClr") {
+            color = ctx.theme.color(n, None).unwrap_or(style.color);
+        }
+        if child(*p, "buClrTx").is_some() {
+            color = style.color;
+        }
+    }
+    Ok(Some(match choice.tag_name().name() {
+        "buChar" => Bullet::Character {
+            character: choice.attribute("char").unwrap_or("•").into(),
+            font,
+            color,
+            size,
+        },
+        "buAutoNum" => {
+            let start = number(choice, "startAt", 1.);
+            ensure!((1.0..=32767.0).contains(&start), "invalid list start");
+            Bullet::Number {
+                scheme: choice.attribute("type").unwrap_or("arabicPeriod").into(),
+                start: Some(start as u32),
+            }
+        }
+        "buBlip" => {
+            let blip = child(choice, "blip")
+                .ok_or_else(|| anyhow::anyhow!("picture bullet has no image"))?;
+            let (extension, bytes, svg) = ctx.image(blip)?;
+            Bullet::Picture {
+                size: size * 0.7,
+                extension,
+                bytes,
+                svg,
+            }
+        }
+        _ => unreachable!(),
+    }))
+}
