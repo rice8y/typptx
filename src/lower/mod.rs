@@ -1,6 +1,7 @@
 //! Lower compiled Typst pages to the portable presentation model.
 mod animation;
 mod bibliography;
+mod decorations;
 mod links;
 mod lists;
 mod pictures;
@@ -106,8 +107,19 @@ fn convert_document(
             .collect()
     };
     let notes = crate::compiler::notes::extract(document)?;
+    // Overlay adapters identify logical slides once. Page-decoration sharing
+    // consumes those boundaries without knowing which package produced them.
+    let groups = if embed_fonts {
+        crate::compiler::overlays::groups(document)?
+    } else {
+        (0..document.pages().len()).map(|i| i..i + 1).collect()
+    };
+    let source_slides: Vec<_> = groups
+        .iter()
+        .flat_map(|pages| std::iter::repeat_n(pages.start + 1, pages.len()))
+        .collect();
     let mut output = Presentation {
-        schema_version: 20,
+        schema_version: 21,
         slides: Vec::new(),
         diagnostics: Vec::new(),
         fonts: Vec::new(),
@@ -116,7 +128,7 @@ fn convert_document(
         let leaves = &capture.pages[page_idx];
         let mut used = vec![false; leaves.len()];
         let mut blocked = vec![None; leaves.len()];
-        let mut native: BTreeMap<usize, Vec<Element>> = BTreeMap::new();
+        let mut native: BTreeMap<usize, (Vec<Element>, bool)> = BTreeMap::new();
         // Outer structural blocks own their contents. Do not convert a failed
         // list/table into apparently editable fragments of its inner text.
         let priorities = [
@@ -191,7 +203,13 @@ fn convert_document(
                         if has_inline && elements.len() > 1 {
                             elements = vec![Element::group(elements)];
                         }
-                        native.insert(ids[0], links::attach(&capture, page_idx, &ids, elements));
+                        native.insert(
+                            ids[0],
+                            (
+                                links::attach(&capture, page_idx, &ids, elements),
+                                decorations::decoration(&capture, page_idx, &ids),
+                            ),
+                        );
                     }
                     Err(error) => {
                         if matches!(kind, Kind::Paragraph | Kind::Heading) {
@@ -231,6 +249,10 @@ fn convert_document(
             notes: notes[page_idx].clone(),
             links: Vec::new(),
             animation: None,
+            page_style: embed_fonts.then(|| PageStyle {
+                source_slide: source_slides[page_idx],
+                decorations: Vec::new(),
+            }),
         };
         let background = match page.fill_or_white() {
             Some(Paint::Solid(color)) => {
@@ -257,7 +279,7 @@ fn convert_document(
             None => Ok(Vec::new()),
         };
         match background {
-            Ok(elements) => slide.elements.extend(elements),
+            Ok(elements) => decorations::append(&mut slide, elements, true),
             Err(error) => {
                 output.diagnostics.push(diagnostics::from_error(
                     page_idx + 1,
@@ -274,9 +296,11 @@ fn convert_document(
                 if options.allow_image_fallback {
                     let mut background = page.clone();
                     background.frame = typst::layout::Frame::hard(page.frame.size());
-                    slide
-                        .elements
-                        .push(pictures::drawing(&background, bounds, options.image_dpi)?);
+                    decorations::append(
+                        &mut slide,
+                        vec![pictures::drawing(&background, bounds, options.image_dpi)?],
+                        true,
+                    );
                 }
             }
         }
@@ -284,8 +308,8 @@ fn convert_document(
         // objects are separate layers instead of one full-slide background.
         let mut i = 0;
         while i < leaves.len() {
-            if let Some(elements) = native.remove(&i) {
-                slide.elements.extend(elements);
+            if let Some((elements, decoration)) = native.remove(&i) {
+                decorations::append(&mut slide, elements, decoration);
             }
             if used[i] || (blocked[i].is_some() && !options.allow_image_fallback) {
                 i += 1;
@@ -343,18 +367,27 @@ fn convert_document(
                 };
                 match result {
                     Ok(elements) => {
-                        slide.elements.extend(links::attach(
+                        let decoration = decorations::decoration(
                             &capture,
                             page_idx,
                             &(start..i).collect::<Vec<_>>(),
-                            elements,
-                        ));
+                        );
+                        decorations::append(
+                            &mut slide,
+                            links::attach(
+                                &capture,
+                                page_idx,
+                                &(start..i).collect::<Vec<_>>(),
+                                elements,
+                            ),
+                            decoration,
+                        );
                         for id in start..i {
                             if let Some(image) = inline_objects[page_idx].remove(&id) {
-                                slide.elements.extend(image);
+                                decorations::append(&mut slide, image, decoration);
                             }
                             if let Some(image) = math_images[page_idx].remove(&id) {
-                                slide.elements.push(image);
+                                decorations::append(&mut slide, vec![image], decoration);
                             }
                         }
                     }
@@ -378,12 +411,20 @@ fn convert_document(
                                 start..i,
                                 options.image_dpi,
                             )?;
-                            slide.elements.extend(links::attach(
-                                &font_capture,
-                                page_idx,
-                                &(start..i).collect::<Vec<_>>(),
-                                vec![fallback],
-                            ));
+                            decorations::append(
+                                &mut slide,
+                                links::attach(
+                                    &font_capture,
+                                    page_idx,
+                                    &(start..i).collect::<Vec<_>>(),
+                                    vec![fallback],
+                                ),
+                                decorations::decoration(
+                                    &font_capture,
+                                    page_idx,
+                                    &(start..i).collect::<Vec<_>>(),
+                                ),
+                            );
                         }
                     }
                 }
@@ -406,12 +447,16 @@ fn convert_document(
                 start..i,
                 options.image_dpi,
             )?;
-            slide.elements.extend(links::attach(
-                &font_capture,
-                page_idx,
-                &(start..i).collect::<Vec<_>>(),
-                vec![fallback],
-            ));
+            decorations::append(
+                &mut slide,
+                links::attach(
+                    &font_capture,
+                    page_idx,
+                    &(start..i).collect::<Vec<_>>(),
+                    vec![fallback],
+                ),
+                decorations::decoration(&font_capture, page_idx, &(start..i).collect::<Vec<_>>()),
+            );
         }
         slide.elements = slide
             .elements
@@ -423,7 +468,7 @@ fn convert_document(
     if embed_fonts {
         crate::assets::fonts::collect(&font_capture, document, &mut output);
         if options.animations == AnimationFormat::Native {
-            animation::combine(&mut output, &crate::compiler::overlays::groups(document)?)?;
+            animation::combine(&mut output, &groups)?;
         }
     }
     Ok(output)

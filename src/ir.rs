@@ -513,6 +513,18 @@ pub struct Slide {
     /// Ordered click states. Indices refer to this slide's top-level elements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<Animation>,
+    /// Semantic page-decoration provenance, independent of the source template.
+    /// Elements remain in paint order; the writer shares eligible decorations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_style: Option<PageStyle>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageStyle {
+    /// One-based first source page of the logical slide, shared by overlays.
+    pub source_slide: usize,
+    /// Indices of top-level elements originating in page decorations.
+    pub decorations: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
