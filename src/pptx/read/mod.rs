@@ -1,4 +1,5 @@
 //! Read package relationships and resolve slide inheritance into the shared IR.
+mod animation;
 mod geometry;
 mod math;
 mod package;
@@ -393,11 +394,14 @@ fn read_slide(
             slide.notes = Some(notes);
         }
     }
-    if child(root, "timing").is_some() {
-        ctx.issue(
-            "pptx_animation",
-            "Animations are emitted as a static slide.",
-        );
+    if let Some(timing) = child(root, "timing") {
+        match animation::read(&ctx, timing, slide.elements.len()) {
+            Ok(animation) => slide.animation = Some(animation),
+            Err(error) => ctx.issue(
+                "pptx_animation",
+                format!("{error:#}; objects are emitted as a static slide."),
+            ),
+        }
     }
     if child(root, "transition").is_some() {
         ctx.issue(

@@ -14,6 +14,27 @@ pub fn groups(document: &PagedDocument) -> Result<Vec<Range<usize>>> {
     let mut subslides = vec![false; count];
     let mut overlay_starts = vec![false; count];
     for content in introspector.query(&MetadataElem::ELEM.select()) {
+        if let Some(metadata) = content.to_packed::<MetadataElem>()
+            && let Value::Dict(value) = &metadata.value
+            && matches!(value.get("typptx"), Ok(Value::Str(tag)) if tag.as_str() == "overlay")
+        {
+            let step = match value.get("step") {
+                Ok(Value::Int(step)) if *step >= 0 => *step,
+                _ => anyhow::bail!("typptx overlay metadata needs a nonnegative integer step"),
+            };
+            let page = content
+                .location()
+                .and_then(|loc| introspector.position(loc))
+                .map(|pos| pos.page.get() - 1)
+                .ok_or_else(|| anyhow::anyhow!("typptx overlay metadata has no page location"))?;
+            ensure!(
+                page < count,
+                "typptx overlay metadata points outside the document"
+            );
+            steps[page] = true;
+            overlay_starts[page] |= step == 0;
+            continue;
+        }
         let Some(label) = content.label() else {
             continue;
         };
