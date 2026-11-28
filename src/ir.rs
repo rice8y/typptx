@@ -417,6 +417,24 @@ pub struct ObjectGroup {
 }
 
 impl Element {
+    /// Compare rendered objects independently of their compiler locations.
+    pub(crate) fn visual_key(&self) -> Self {
+        let mut key = self.clone();
+        key.clear_source_ids();
+        key
+    }
+
+    fn clear_source_ids(&mut self) {
+        match self {
+            Self::Linked { element, .. } => element.clear_source_ids(),
+            Self::Group(g) => g.elements.iter_mut().for_each(Self::clear_source_ids),
+            Self::Text(t) => t.source_id.clear(),
+            Self::Table(t) => t.source_id.clear(),
+            Self::MathSvg { source_id, .. } => source_id.clear(),
+            _ => {}
+        }
+    }
+
     pub fn bounds(&self) -> Rect {
         match self {
             Self::Linked { element, .. } => element.bounds(),
@@ -495,6 +513,18 @@ pub struct Slide {
     /// Ordered click states. Indices refer to this slide's top-level elements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<Animation>,
+    /// Semantic page-decoration provenance, independent of the source template.
+    /// Elements remain in paint order; the writer shares eligible decorations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_style: Option<PageStyle>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageStyle {
+    /// One-based first source page of the logical slide, shared by overlays.
+    pub source_slide: usize,
+    /// Indices of top-level elements originating in page decorations.
+    pub decorations: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

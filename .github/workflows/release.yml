@@ -31,8 +31,15 @@ jobs:
       - name: Test release packaging
         run: python -m unittest discover -s tools -p 'test_release.py'
 
-  build:
+  verify:
     needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      platform: all
+      verify_package: true
+
+  build:
+    needs: [version, verify]
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90

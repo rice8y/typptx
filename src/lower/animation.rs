@@ -34,9 +34,24 @@ pub(super) fn combine(presentation: &mut Presentation, groups: &[Range<usize>]) 
         );
         let background = overlays[0].background;
         let changing_background = overlays.iter().any(|s| s.background != background);
+        let mut style = overlays[0].page_style.clone().filter(|style| {
+            overlays.iter().all(|s| {
+                s.page_style
+                    .as_ref()
+                    .is_some_and(|t| t.source_slide == style.source_slide)
+            })
+        });
         let mut slots: Vec<Slot> = Vec::new();
         let mut notes = Vec::new();
         for (step, slide) in overlays.iter_mut().enumerate() {
+            let mut decorations = vec![false; slide.elements.len()];
+            if let Some(style) = &slide.page_style {
+                for &i in &style.decorations {
+                    if let Some(decoration) = decorations.get_mut(i) {
+                        *decoration = true;
+                    }
+                }
+            }
             if let Some(note) = &slide.notes {
                 // Package notes are repeated on each overlay. Keep each note
                 // paragraph once, including additions on a later step.
@@ -50,6 +65,7 @@ pub(super) fn combine(presentation: &mut Presentation, groups: &[Range<usize>]) 
             // part in the same visibility sequence as the drawable objects.
             if changing_background {
                 slide.elements.insert(0, background_shape(slide));
+                decorations.insert(0, false);
             }
             slide
                 .elements
@@ -61,16 +77,20 @@ pub(super) fn combine(presentation: &mut Presentation, groups: &[Range<usize>]) 
                             element: Box::new(Element::Shape(link.region)),
                         }),
                 );
+            decorations.resize(slide.elements.len(), false);
             for slot in &mut slots {
                 slot.visible.push(false);
             }
             let mut cursor = 0;
-            for element in std::mem::take(&mut slide.elements) {
-                let mut key = element.clone();
-                clear_source_ids(&mut key);
+            for (element, decoration) in std::mem::take(&mut slide.elements)
+                .into_iter()
+                .zip(decorations)
+            {
+                let key = element.visual_key();
                 if let Some(offset) = slots[cursor..].iter().position(|slot| slot.key == key) {
                     cursor += offset;
                     slots[cursor].visible[step] = true;
+                    slots[cursor].decoration &= decoration;
                 } else {
                     let mut visible = vec![false; step + 1];
                     visible[step] = true;
@@ -80,6 +100,7 @@ pub(super) fn combine(presentation: &mut Presentation, groups: &[Range<usize>]) 
                             element,
                             key,
                             visible,
+                            decoration,
                         },
                     );
                 }
@@ -96,6 +117,14 @@ pub(super) fn combine(presentation: &mut Presentation, groups: &[Range<usize>]) 
             })
             .collect();
         let mut slide = overlays.remove(0);
+        if let Some(style) = &mut style {
+            style.decorations = slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, slot)| slot.decoration.then_some(i))
+                .collect();
+        }
+        slide.page_style = style;
         slide.background = if changing_background {
             None
         } else {
@@ -116,17 +145,7 @@ struct Slot {
     element: Element,
     key: Element,
     visible: Vec<bool>,
-}
-
-fn clear_source_ids(element: &mut Element) {
-    match element {
-        Element::Linked { element, .. } => clear_source_ids(element),
-        Element::Group(g) => g.elements.iter_mut().for_each(clear_source_ids),
-        Element::Text(t) => t.source_id.clear(),
-        Element::Table(t) => t.source_id.clear(),
-        Element::MathSvg { source_id, .. } => source_id.clear(),
-        _ => {}
-    }
+    decoration: bool,
 }
 
 fn remap_target(target: &mut LinkTarget, destinations: &[usize]) {
@@ -203,6 +222,7 @@ mod tests {
                     notes: None,
                     links: vec![],
                     animation: None,
+                    page_style: None,
                 })
                 .collect(),
         }

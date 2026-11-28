@@ -8,7 +8,7 @@ use typst::layout::{Frame, FrameItem, GridCell, GridElem, Point, Sizing, Transfo
 use typst::pdf::{ArtifactElem, ArtifactKind, PdfMarkerTag, PdfMarkerTagKind};
 use typst_layout::PagedDocument;
 
-fn page_decoration(content: &Content) -> bool {
+pub(crate) fn page_decoration(content: &Content) -> bool {
     content.to_packed::<ArtifactElem>().is_some_and(|a| {
         matches!(
             a.kind.get(StyleChain::default()),

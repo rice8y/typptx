@@ -1,12 +1,11 @@
 //! Assemble package parts, slide masters, fonts, notes, and document properties.
-use super::{Media, Relationships, defaults, drawing, element_node, emu, namespaces};
+use super::{Media, Relationships, defaults, drawing, element_node, emu, masters, namespaces};
 use crate::ir::*;
 use anyhow::{Context, Result, ensure};
 use ooxmlsdk::{
     parts::{
         font_part::FontPart, notes_master_part::NotesMasterPart, notes_slide_part::NotesSlidePart,
         presentation_document::PresentationDocument, presentation_part::PresentationPart,
-        slide_layout_part::SlideLayoutPart, slide_master_part::SlideMasterPart,
         slide_part::SlidePart, theme_part::ThemePart,
     },
     schemas::{a, p},
@@ -38,60 +37,17 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
     );
     let mut doc = PresentationDocument::create(PresentationDocumentType::Presentation);
     let part = doc.add_new_part_auto_id::<PresentationPart>()?;
-    let master = part.add_new_part_auto_id::<_, SlideMasterPart>(&mut doc)?;
-    let layout = master.add_new_part_auto_id::<_, SlideLayoutPart>(&mut doc)?;
-    layout.create_relationship_to_part(&mut doc, master.clone())?;
-    let theme_part = master.add_new_part_auto_id::<_, ThemePart>(&mut doc)?;
-    theme_part.set_root_element(&mut doc, defaults::theme())?;
-    let layout_rel = master.get_id_of_part(&doc, &layout)?.to_owned();
-    master.set_root_element(
-        &mut doc,
-        p::SlideMaster {
-            xmlns: namespaces(),
-            common_slide_data: defaults::slide_data(),
-            color_map: defaults::color_map(),
-            slide_layout_id_list: Some(p::SlideLayoutIdList {
-                slide_layout_id: vec![p::SlideLayoutId {
-                    id: Some(2147483649),
-                    relationship_id: layout_rel,
-                    ..Default::default()
-                }],
-            }),
-            text_styles: Some(Box::new(p::TextStyles {
-                title_style: Some(Default::default()),
-                body_style: Some(Default::default()),
-                other_style: Some(Default::default()),
-                ..Default::default()
-            })),
-            ..Default::default()
-        },
-    )?;
-    layout.set_root_element(
-        &mut doc,
-        p::SlideLayout {
-            xmlns: namespaces(),
-            r#type: Some(drawing::enumeration("blank")),
-            preserve: Some(true.into()),
-            common_slide_data: {
-                let mut data = defaults::slide_data();
-                data.name = Some("Blank".into());
-                data
-            },
-            color_map_override: defaults::color_override(),
-            ..Default::default()
-        },
-    )?;
+    let slide_parts = (0..presentation.slides.len())
+        .map(|_| part.add_new_part_auto_id::<_, SlidePart>(&mut doc))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut media = Media::default();
+    let designs = masters::Plan::new(presentation)?;
+    let (master_ids, layouts) = designs.write(&mut doc, &part, &slide_parts, &mut media)?;
     let mut root = p::Presentation {
         xmlns: namespaces(),
         embed_true_type_fonts: Some(true.into()),
         save_subset_fonts: Some(false.into()),
-        slide_master_id_list: Some(p::SlideMasterIdList {
-            slide_master_id: vec![p::SlideMasterId {
-                id: Some(2147483648),
-                relationship_id: part.get_id_of_part(&doc, &master)?.into(),
-                ..Default::default()
-            }],
-        }),
+        slide_master_id_list: Some(master_ids),
         slide_size: Some(p::SlideSize {
             cx: emu(first.width).try_into()?,
             cy: emu(first.height).try_into()?,
@@ -139,13 +95,10 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
         None
     };
     let mut ids = Vec::new();
-    let mut media = Media::default();
-    let slide_parts = (0..presentation.slides.len())
-        .map(|_| part.add_new_part_auto_id::<_, SlidePart>(&mut doc))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
     for (index, slide) in presentation.slides.iter().enumerate() {
         let slide_part = slide_parts[index].clone();
-        slide_part.create_relationship_to_part(&mut doc, layout.clone())?;
+        let design = &designs.slides[index];
+        slide_part.create_relationship_to_part(&mut doc, layouts[design.master].clone())?;
         ids.push(p::SlideId {
             id: 256 + index as u32,
             relationship_id: part.get_id_of_part(&doc, &slide_part)?.into(),
@@ -166,11 +119,14 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
             )?;
         }
         let mut rels = Relationships::default();
-        rels.prepare_bullets(slide, &slide_part, &mut doc, &mut media)?;
+        rels.prepare_bullets(&slide.elements, &slide_part, &mut doc, &mut media)?;
         let mut shapes = defaults::shape_tree();
         let mut next_id = 2;
         let mut animation_targets = Vec::new();
-        for element in &slide.elements {
+        for (i, element) in slide.elements.iter().enumerate() {
+            if design.inherited[i] {
+                continue;
+            }
             let mut node = element_node(
                 element,
                 &mut next_id,
@@ -179,7 +135,7 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
                 &slide_part,
                 &mut media,
             )?;
-            if slide.animation.is_some() {
+            if design.animation.is_some() {
                 // Office Math compatibility branches need a common animation
                 // target that survives either branch being selected by Office.
                 if matches!(node, p::ShapeTreeChoice::AlternateContent(_)) {
@@ -208,7 +164,7 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
                 .shape_tree_choice
                 .push(p::ShapeTreeChoice::Shape(Box::new(shape)));
         }
-        let pause_id = if slide
+        let pause_id = if design
             .animation
             .as_ref()
             .is_some_and(super::animation::needs_pause)
@@ -220,36 +176,11 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
         } else {
             None
         };
-        for (index, target) in rels.links.iter().enumerate() {
-            let id = format!("link{}", index + 1);
-            match target {
-                LinkTarget::Url(url) => {
-                    slide_part.add_hyperlink_relationship(&mut doc, id, url.clone())?;
-                }
-                LinkTarget::Slide(number) => {
-                    let target = number
-                        .checked_sub(1)
-                        .and_then(|i| slide_parts.get(i))
-                        .context("internal link targets a nonexistent slide")?;
-                    slide_part.create_relationship_to_part_with_id(&mut doc, target.clone(), id)?;
-                }
-            }
-        }
-        let background = slide.background.map(|c| {
-            Box::new(p::Background {
-                background_choice: Some(p::BackgroundChoice::BackgroundProperties(Box::new(
-                    p::BackgroundProperties {
-                        background_properties_choice1: Some(
-                            p::BackgroundPropertiesChoice::SolidFill(Box::new(drawing::solid(c))),
-                        ),
-                        background_properties_choice2: Some(
-                            p::BackgroundPropertiesChoice2::EffectList(Default::default()),
-                        ),
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            })
+        rels.write(&slide_part, &mut doc, &slide_parts)?;
+        let background = defaults::background(if design.inherited_background {
+            None
+        } else {
+            slide.background
         });
         slide_part.set_root_element(
             &mut doc,
@@ -261,7 +192,7 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
                     ..Default::default()
                 }),
                 color_map_override: defaults::color_override(),
-                timing: slide
+                timing: design
                     .animation
                     .as_ref()
                     .map(|a| super::animation::timing(a, &animation_targets, pause_id))
