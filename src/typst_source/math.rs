@@ -1,0 +1,244 @@
+use super::{number, quote};
+use crate::ir::MathExpr as M;
+
+pub(super) fn expression(m: &M) -> String {
+    match m {
+        M::Text(s) => text(s),
+        M::AlignPoint => "&".into(),
+        M::Sequence(seq) => seq.iter().map(expression).collect::<Vec<_>>().join(" "),
+        M::Rows(rows) => rows.iter().map(expression).collect::<Vec<_>>().join(" \\ "),
+        M::Fraction {
+            numerator,
+            denominator,
+            format,
+        } => {
+            let a = expression(numerator);
+            let b = expression(denominator);
+            match format.as_str() {
+                "noBar" => format!("mat(delim: #none, row-gap: #(0em), {a}; {b})"),
+                "lin" => format!("frac({a}, {b}, style: \"horizontal\")"),
+                "skw" => format!("frac({a}, {b}, style: \"skewed\")"),
+                _ => format!("frac({a}, {b})"),
+            }
+        }
+        M::Scripts { base, sub, sup } => scripts(expression(base), sub, sup),
+        M::PreScripts { base, sub, sup } => {
+            let mut args = vec![expression(base)];
+            if let Some(v) = sub {
+                args.push(format!("bl: {}", expression(v)));
+            }
+            if let Some(v) = sup {
+                args.push(format!("tl: {}", expression(v)));
+            }
+            format!("attach({})", args.join(", "))
+        }
+        M::Limits { base, sub, sup } => scripts(format!("limits({})", expression(base)), sub, sup),
+        M::Root { body, index } => {
+            if let Some(i) = index {
+                format!("root({}, {})", expression(i), expression(body))
+            } else {
+                format!("sqrt({})", expression(body))
+            }
+        }
+        M::Bar { body, top } => format!(
+            "{}({})",
+            if *top { "overline" } else { "underline" },
+            expression(body)
+        ),
+        M::Group {
+            body,
+            character,
+            top,
+        } => {
+            let name = match (character.as_str(), top) {
+                ("⏞" | "⏟", true) => "overbrace",
+                ("⏞" | "⏟", false) => "underbrace",
+                ("⎴" | "⎵", true) => "overbracket",
+                ("⎴" | "⎵", false) => "underbracket",
+                (_, true) => "overset",
+                (_, false) => "underset",
+            };
+            if matches!(name, "overset" | "underset") {
+                format!("{name}({}, {})", quote(character), expression(body))
+            } else {
+                format!("{name}({})", expression(body))
+            }
+        }
+        M::Delimiter { open, close, body } => {
+            if open == "("
+                && close == ")"
+                && let M::Fraction {
+                    numerator,
+                    denominator,
+                    format,
+                } = body.as_ref()
+                && format == "noBar"
+            {
+                return format!(
+                    "binom({}, {})",
+                    expression(numerator),
+                    expression(denominator)
+                );
+            }
+            format!(
+                "lr({} {} {})",
+                delimiter(open),
+                expression(body),
+                delimiter(close)
+            )
+        }
+        M::DelimitedParts {
+            open,
+            close,
+            separator,
+            parts,
+        } => format!(
+            "lr({} {} {})",
+            delimiter(open),
+            parts
+                .iter()
+                .map(expression)
+                .collect::<Vec<_>>()
+                .join(&format!(" mid({}) ", delimiter(separator))),
+            delimiter(close)
+        ),
+        M::Matrix {
+            rows,
+            alignment,
+            separators,
+        } => {
+            let align = match alignment.as_str() {
+                "left" | "l" => "left",
+                "right" | "r" => "right",
+                _ => "center",
+            };
+            let augment = if separators.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "augment: #(vline: ({})), ",
+                    separators
+                        .iter()
+                        .map(|n| format!("{n},"))
+                        .collect::<String>()
+                )
+            };
+            format!(
+                "mat(delim: #none, align: #{align}, {augment}{})",
+                rows.iter()
+                    .map(|r| r.iter().map(expression).collect::<Vec<_>>().join(", "))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        }
+        M::Styled { body, style } => {
+            let mut out = expression(body);
+            if style.normal || style.italic == Some(false) {
+                out = format!("upright({out})");
+            }
+            if style.italic == Some(true) {
+                out = format!("italic({out})");
+            }
+            if style.bold {
+                out = format!("bold({out})");
+            }
+            if let Some(v) = &style.variant {
+                let func = match v.as_str() {
+                    "double-struck" => "bb",
+                    "script" => "cal",
+                    "fraktur" => "frak",
+                    "sans-serif" => "sans",
+                    "monospace" => "mono",
+                    _ => "serif",
+                };
+                out = format!("{func}({out})");
+            }
+            out
+        }
+        M::Operator {
+            character,
+            sub,
+            sup,
+            limits,
+        } => scripts(
+            format!("op({}, limits: #{limits})", quote(character)),
+            sub,
+            sup,
+        ),
+        M::Accent { body, character } => {
+            format!("accent({}, {})", expression(body), quote(character))
+        }
+        M::Phantom { body } => format!("#hide[${}$]", expression(body)),
+        M::Sized {
+            body,
+            scale,
+            offset,
+        } => format!(
+            "#text(size: {}em, baseline: {}em)[${}$]",
+            number(*scale),
+            number(-offset),
+            expression(body)
+        ),
+        M::Cancel {
+            body,
+            rising,
+            falling,
+            horizontal,
+            vertical,
+        } => {
+            let mut out = expression(body);
+            if *rising || *falling {
+                out = format!(
+                    "cancel({out}, inverted: #{}, cross: #{})",
+                    *falling && !*rising,
+                    *rising && *falling
+                );
+            }
+            if *horizontal {
+                out = format!("cancel({out}, angle: #(0deg))");
+            }
+            if *vertical {
+                out = format!("cancel({out}, angle: #(90deg))");
+            }
+            out
+        }
+    }
+}
+fn scripts(base: String, sub: &Option<Box<M>>, sup: &Option<Box<M>>) -> String {
+    let mut args = vec![base];
+    if let Some(v) = sub {
+        args.push(format!("b: {}", expression(v)));
+    }
+    if let Some(v) = sup {
+        args.push(format!("t: {}", expression(v)));
+    }
+    format!("attach({})", args.join(", "))
+}
+fn text(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_alphanumeric()
+                || matches!(
+                    c,
+                    '+' | '-' | '=' | '<' | '>' | '∑' | '∏' | '∫' | '∞' | '∂' | '∇'
+                )
+            {
+                c.to_string()
+            } else if c.is_whitespace() {
+                "#h(0.25em)".into()
+            } else {
+                quote(&c.to_string())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// A string literal is a text box in math mode and cannot stretch. Interpolate
+// a symbol so lr/mid can size the glyph, while keeping arbitrary input escaped.
+fn delimiter(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    format!("#symbol({})", quote(value))
+}

@@ -7,5 +7,6 @@ pub mod ir;
 pub mod lower;
 pub mod math;
 pub mod pptx;
+pub mod typst_source;
 
 pub use compiler::{capture, world};
