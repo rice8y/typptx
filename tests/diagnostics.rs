@@ -10,6 +10,43 @@ fn convert(path: &Path, root: &Path, options: lower::Options) -> Vec<Diagnostic>
 }
 
 #[test]
+fn nested_entry_paths_resolve_imports_from_an_explicit_root() {
+    use typst::World;
+
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("slides").join("日本語");
+    fs::create_dir_all(&nested).unwrap();
+    let input = nested.join("main.typ");
+    fs::write(&input, "#include \"../../shared.typ\"").unwrap();
+    fs::write(dir.path().join("shared.typ"), "Shared content.").unwrap();
+    let world = CompilerWorld::new(&input, Some(dir.path()), &[], &[]).unwrap();
+    assert_eq!(
+        world.main().vpath().get_without_slash(),
+        "slides/日本語/main.typ"
+    );
+    let (document, warnings) = world.compile().unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(document.pages().len(), 1);
+}
+
+#[test]
+fn entry_paths_outside_the_project_root_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let input = dir.path().join("outside.typ");
+    fs::write(&input, "Outside the project.").unwrap();
+    let error = CompilerWorld::new(&input, Some(&root), &[], &[])
+        .err()
+        .expect("an input outside the root must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("input file must be inside --root")
+    );
+}
+
+#[test]
 fn nested_math_diagnostics_point_to_the_unsupported_expression_in_an_import() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("main.typ");

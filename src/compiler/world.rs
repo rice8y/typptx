@@ -35,14 +35,11 @@ impl CompilerWorld {
             .canonicalize()
             .with_context(|| format!("cannot open {}", input.display()))?;
         let root = root.unwrap_or(input.parent().unwrap()).canonicalize()?;
-        let relative = input
-            .strip_prefix(&root)
-            .context("input file must be inside --root")?;
-        let main = RootedPath::new(
-            VirtualRoot::Project,
-            VirtualPath::new(relative.to_string_lossy().as_ref())?,
-        )
-        .intern();
+        // Virtual paths use `/` on every platform. Let Typst translate native
+        // path components, including Windows separators, without lossy strings.
+        let vpath = VirtualPath::virtualize(&root, &input)
+            .context("input file must be inside --root with a valid Typst path")?;
+        let main = RootedPath::new(VirtualRoot::Project, vpath).intern();
         let mut fonts = FontStore::new();
         for path in font_paths {
             fonts.extend(fonts::scan(path));
