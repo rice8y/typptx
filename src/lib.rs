@@ -1,4 +1,4 @@
-//! Compile Typst documents into editable PowerPoint presentations.
+//! Convert between Typst documents and editable PowerPoint presentations.
 mod assets;
 pub mod compiler;
 mod geometry;
