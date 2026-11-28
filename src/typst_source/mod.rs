@@ -2,9 +2,22 @@
 mod math;
 mod table;
 mod text;
+mod touying;
 
 use crate::ir::*;
 use anyhow::{Result, ensure};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum SlidePackage {
+    #[default]
+    Touying,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    pub slide_package: SlidePackage,
+}
 
 #[derive(Debug)]
 pub struct Asset {
@@ -21,6 +34,14 @@ pub struct SourceBundle {
 
 /// Generate source without writing files. The asset directory must be relative.
 pub fn write(presentation: &Presentation, asset_directory: &str) -> Result<SourceBundle> {
+    write_with_options(presentation, asset_directory, &Options::default())
+}
+
+pub fn write_with_options(
+    presentation: &Presentation,
+    asset_directory: &str,
+    options: &Options,
+) -> Result<SourceBundle> {
     ensure!(
         !asset_directory.is_empty()
             && !asset_directory.starts_with('/')
@@ -61,6 +82,13 @@ pub fn write(presentation: &Presentation, asset_directory: &str) -> Result<Sourc
                 bytes: data,
             });
         }
+    }
+    if options.slide_package == SlidePackage::Touying {
+        let source = writer.touying(presentation)?;
+        return Ok(SourceBundle {
+            source,
+            assets: writer.assets,
+        });
     }
     let mut physical_page = 0;
     for (index, slide) in presentation.slides.iter().enumerate() {
