@@ -40,9 +40,9 @@ struct Args {
     /// For PPTX input, explicitly omit unsupported objects listed in the report.
     #[arg(long, conflicts_with = "strict")]
     skip_unsupported: bool,
-    /// Presentation package for PPTX-to-Typst output (default: touying).
+    /// Typst output format for PPTX input (default: touying).
     #[arg(long, value_enum)]
-    slide_package: Option<typst_source::SlidePackage>,
+    typst_format: Option<typst_source::SlidePackage>,
     /// Limit raster image resolution (no upscaling) and set PNG preview/fallback DPI.
     #[arg(long, value_name = "DPI", value_parser = clap::value_parser!(u32).range(1..))]
     image_dpi: Option<u32>,
@@ -79,8 +79,8 @@ fn main() -> Result<()> {
         "--skip-unsupported is only available for PPTX input"
     );
     ensure!(
-        args.slide_package.is_none(),
-        "--slide-package is only available for PPTX input"
+        args.typst_format.is_none(),
+        "--typst-format is only available for PPTX input"
     );
     let output = args
         .output
@@ -231,7 +231,7 @@ fn import_pptx(args: Args) -> Result<()> {
         &presentation,
         &format!("{stem}.assets"),
         &typst_source::Options {
-            slide_package: args.slide_package.unwrap_or_default(),
+            slide_package: args.typst_format.unwrap_or_default(),
         },
     )?;
     let parent = output.parent().unwrap_or(Path::new("."));

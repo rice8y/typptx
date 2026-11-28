@@ -59,7 +59,7 @@ typptx slides.pptx -o imported.typ
 | `--report PATH` | JSON diagnostics |
 | `--strict` | Fail on any diagnostic |
 | `--allow-image-fallback` | Export only unsupported content as images and report each fallback |
-| `--slide-package touying\|plain` | PPTX input: Touying custom theme (default) or package-free Typst |
+| `--typst-format touying\|plain` | PPTX input: Touying custom theme (default) or package-free Typst |
 | `--skip-unsupported` | PPTX input: explicitly permit omissions reported in diagnostics |
 
 See `typptx --help` for all options.
@@ -69,11 +69,11 @@ See `typptx --help` for all options.
 The input extension selects the direction. Importing `slides.pptx` produces `slides.typ`, `slides.theme.typ`, and, when needed, `slides.assets/`. Keep these files together. The theme targets **Touying 0.8.0** and contains shared backgrounds and decorations reconstructed from the PowerPoint masters and layouts. The main file calls `pptx-slide` with the corresponding layout and contains editable text, lists, tables, equations, images, and vector paths. Repeated layouts share one theme definition.
 
 ```sh
-typptx slides.pptx -o imported.typ --slide-package touying --report import-report.json
+typptx slides.pptx -o imported.typ --typst-format touying --report import-report.json
 typptx imported.typ -o edited.pptx --font-path imported.assets/fonts
 ```
 
-The generated source uses fixed coordinates to retain slide placement. It reconstructs the presentation's visible objects, not the original Typst macros or a source theme's package configuration. Moving objects or editing content is possible, but a large text edit may need a box-size adjustment. Only Touying currently has a package backend; `--slide-package plain` emits ordinary Typst pages without a presentation-package dependency.
+The generated source uses fixed coordinates to retain slide placement. It reconstructs the presentation's visible objects, not the original Typst macros or a source theme's package configuration. Moving objects or editing content is possible, but a large text edit may need a box-size adjustment. Only Touying currently has a package backend; `--typst-format plain` emits ordinary Typst pages without a presentation-package dependency.
 
 Import resolves slide order, placeholder geometry and formatting, theme colors, groups, rectangular picture crops, merged table cells, Office Math, hyperlinks, and speaker notes. Appear/Disappear animations targeting whole shapes become overlay states that can be exported back to native PowerPoint clicks. Unsupported effects and transitions produce diagnostics. Embedded fonts are extracted when their format and embedding flags permit editing; compressed Office fonts require a locally installed font.
 
