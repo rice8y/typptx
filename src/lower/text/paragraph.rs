@@ -69,7 +69,31 @@ pub(in crate::lower) fn paragraph(
             continue;
         }
         let scale = leaf.scale();
-        let (font_size, shift, baseline) = script_metrics(capture, page, leaf, text);
+        let (font_size, shift, mut baseline) = script_metrics(capture, page, leaf, text);
+        if capture.inline_objects.contains(&(page, id)) {
+            // Inline image placeholders carry the image's bottom, which need
+            // not be the surrounding line's baseline (e.g. icons in nested
+            // boxes). Resolve this in the assembled paragraph, where text
+            // outside the icon's inner box is available too.
+            if let Some((_, aligned)) = ids
+                .iter()
+                .filter_map(|&other_id| {
+                    if capture.inline_objects.contains(&(page, other_id)) {
+                        return None;
+                    }
+                    let other = &capture.pages[page][other_id];
+                    let FrameItem::Text(t) = &other.item else {
+                        return None;
+                    };
+                    let (size, _, aligned) = script_metrics(capture, page, other, t);
+                    ((aligned - baseline).abs() <= size.max(font_size) * scale * 0.75)
+                        .then_some((other_id, aligned))
+                })
+                .min_by_key(|(other_id, _)| other_id.abs_diff(id))
+            {
+                baseline = aligned;
+            }
+        }
         let new_line = baselines.last().is_some_and(|v| (v - baseline).abs() > 0.1);
         if baselines.is_empty() || new_line {
             baselines.push(baseline);
