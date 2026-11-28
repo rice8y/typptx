@@ -6,6 +6,7 @@ mod drawing;
 mod masters;
 mod math;
 mod package;
+mod read;
 mod table;
 mod text;
 pub use package::write;
