@@ -86,16 +86,42 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         )?;
         presentation.slides.push(slide);
     }
-    if child(doc.root_element(), "embeddedFontLst").is_some() {
-        presentation.diagnostics.push(Diagnostic {
-            page: 1,
-            source_id: path.clone(),
-            code: "pptx_embedded_font".into(),
-            message: "Embedded fonts are not extracted; install the fonts locally.".into(),
-            element: None,
-            source: None,
-            span: None,
-        });
+    if let Some(fonts) = child(doc.root_element(), "embeddedFontLst") {
+        for embedded in children(fonts, "embeddedFont") {
+            let family = child(embedded, "font")
+                .and_then(|n| n.attribute("typeface"))
+                .unwrap_or("Unknown");
+            for (name, bold, italic) in [
+                ("regular", false, false),
+                ("bold", true, false),
+                ("italic", false, true),
+                ("boldItalic", true, true),
+            ] {
+                let Some(id) = child(embedded, name).and_then(|n| rel_id(n, "id")) else {
+                    continue;
+                };
+                let relationship = rels
+                    .get(id)
+                    .context("embedded font relationship is missing")?;
+                ensure!(
+                    !relationship.external,
+                    "external embedded font relationship"
+                );
+                let data = package.data(&relationship.target)?.to_vec();
+                if crate::assets::fonts::embedded_sfnt(&data).is_some() {
+                    presentation.fonts.push(EmbeddedFont {
+                        family: family.into(),
+                        bold,
+                        italic,
+                        data,
+                    });
+                } else {
+                    presentation.diagnostics.push(Diagnostic {page:1,source_id:relationship.target.clone(),code:"pptx_embedded_font".into(),
+                        message:format!("Embedded font {family} cannot be extracted for editing (unsupported encoding or embedding permissions). Install this font when compiling the generated Typst."),
+                        element:None,source:None,span:None});
+                }
+            }
+        }
     }
     Ok(presentation)
 }
