@@ -567,6 +567,89 @@ Same body remains on the slide.
 }
 
 #[test]
+fn diatypst_normal_and_full_themes_share_editable_masters() {
+    for (version, theme) in ["0.9.3", "0.10.1"]
+        .into_iter()
+        .flat_map(|v| ["normal", "full"].map(|t| (v, t)))
+    {
+        let p = compile_fixture(
+            "diatypst/masters.typ",
+            &[
+                ("version".into(), version.into()),
+                ("theme".into(), theme.into()),
+            ],
+            lower::AnimationFormat::Native,
+        );
+        assert_eq!(p.slides.len(), 5, "{theme}");
+        assert!(p.slides.iter().all(|s| s.page_style.is_some()));
+        let mut zip = Package::new(Cursor::new(pptx::write(&p).unwrap())).unwrap();
+        let master = slide_master(&mut zip, 3);
+        assert_eq!(master, slide_master(&mut zip, 4), "{theme}");
+        assert_eq!(master, slide_master(&mut zip, 5), "{theme}");
+        assert_ne!(master, slide_master(&mut zip, 1), "cover");
+        assert_ne!(master, slide_master(&mut zip, 2), "section");
+        let shared = text(&xml(&mut zip, &master));
+        assert!(shared.contains("Shared footer"), "{theme}: {shared}");
+        assert!(shared.contains("Shared right footer"), "{theme}: {shared}");
+        assert!(!shared.contains("Repeated body"));
+        for (i, title) in [(3, "First title"), (4, "Second title"), (5, "Third title")] {
+            let local = text(&xml(&mut zip, &format!("ppt/slides/slide{i}.xml")));
+            assert!(local.contains(title), "{theme}: {local}");
+            assert!(local.contains("Repeated body stays editable on each slide."));
+            assert!(!local.contains("Shared footer"));
+            assert!(local.contains(&format!("{i} / 5")), "counter: {local}");
+        }
+        assert_same_drawings(&p, &mut zip);
+    }
+}
+
+#[test]
+fn polylux_external_template_shares_decorations_and_keeps_clicks_local() {
+    for animations in [
+        lower::AnimationFormat::Native,
+        lower::AnimationFormat::Slides,
+    ] {
+        let p = compile_fixture("polylux/masters.typ", &[], animations);
+        let native = animations == lower::AnimationFormat::Native;
+        assert_eq!(p.slides.len(), if native { 5 } else { 6 });
+        assert!(p.slides.iter().all(|s| s.page_style.is_some()));
+        let body_slides = if native {
+            vec![2, 3, 5]
+        } else {
+            vec![2, 3, 4, 6]
+        };
+        let mut zip = Package::new(Cursor::new(pptx::write(&p).unwrap())).unwrap();
+        let master = slide_master(&mut zip, 2);
+        for &i in &body_slides {
+            assert_eq!(master, slide_master(&mut zip, i));
+            let local = text(&xml(&mut zip, &format!("ppt/slides/slide{i}.xml")));
+            assert!(local.contains("Repeated body stays editable on each slide."));
+            assert!(!local.contains("Shared footer"));
+        }
+        assert_ne!(master, slide_master(&mut zip, 1));
+        assert_ne!(master, slide_master(&mut zip, if native { 4 } else { 5 }));
+        let shared = text(&xml(&mut zip, &master));
+        assert!(shared.contains("Shared footer"));
+        assert!(!shared.contains("title"));
+        assert!(xml(&mut zip, &relationship_path(&master)).contains("https://example.org/shared"));
+        let slide = xml(&mut zip, "ppt/slides/slide2.xml");
+        let tree = roxmltree::Document::parse(&slide).unwrap();
+        let targets: Vec<_> = tree
+            .descendants()
+            .filter(|n| n.tag_name().name() == "spTgt")
+            .collect();
+        assert_eq!(!targets.is_empty(), native);
+        for target in targets {
+            assert!(
+                tree.descendants().any(|n| n.tag_name().name() == "cNvPr"
+                    && n.attribute("id") == target.attribute("spid"))
+            );
+        }
+        assert_same_drawings(&p, &mut zip);
+    }
+}
+
+#[test]
 fn local_templates_share_masters_without_package_detection() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -619,6 +702,109 @@ fn local_templates_share_masters_without_package_detection() {
         assert!(!local.contains("Shared header"));
     }
     assert_same_drawings(&p, &mut zip);
+}
+
+#[test]
+fn diatypst_dot_navigation_stays_local_and_keeps_destinations() {
+    let p = compile_fixture(
+        "diatypst/masters.typ",
+        &[("count".into(), "dot".into())],
+        lower::AnimationFormat::Native,
+    );
+    let mut zip = Package::new(Cursor::new(pptx::write(&p).unwrap())).unwrap();
+    let master = slide_master(&mut zip, 3);
+    assert_eq!(master, slide_master(&mut zip, 4));
+    assert_eq!(master, slide_master(&mut zip, 5));
+    assert!(text(&xml(&mut zip, &master)).contains("Shared footer"));
+    for slide in 3..=5 {
+        let part = format!("ppt/slides/slide{slide}.xml");
+        let source = xml(&mut zip, &part);
+        let tree = roxmltree::Document::parse(&source).unwrap();
+        let links: Vec<_> = tree
+            .descendants()
+            .filter(|n| n.tag_name().name() == "hlinkClick")
+            .collect();
+        let destinations: HashSet<_> = links
+            .iter()
+            .map(|link| {
+                relationship_value(
+                    &mut zip,
+                    &part,
+                    link.attribute((
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                        "id",
+                    ))
+                    .unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            destinations,
+            (1..=5)
+                .map(|i| format!("ppt/slides/slide{i}.xml"))
+                .collect(),
+            "each navigation dot stays on slide {slide}"
+        );
+    }
+    assert_same_drawings(&p, &mut zip);
+}
+
+#[test]
+fn other_polylux_templates_share_their_fixed_footer_labels() {
+    for (template, setup, slide) in [
+        (
+            "friendly",
+            r#"
+#import "@preview/friendly-polylux:0.1.0" as theme
+#show: theme.setup.with(short-title: [Shared title], short-speaker: [Shared speaker])
+"#,
+            "#slide[= First\nRepeated body.]\n#slide[= Second\nRepeated body.]",
+        ),
+        (
+            "rectangles",
+            r#"
+#import "@preview/rectangles-polylux:0.1.0": *
+#show: rectangles-theme.with(title: [Shared title], authors: ("Shared speaker",), date: "2026-01-15")
+"#,
+            "#slide(title: [First])[Repeated body.]\n#slide(title: [Second])[Repeated body.]",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("main.typ");
+        std::fs::write(
+            &input,
+            format!(
+                r#"
+#import "@preview/polylux:0.4.0": *
+{setup}
+#set text(font: "Libertinus Serif")
+{slide}
+"#
+            ),
+        )
+        .unwrap();
+        let (doc, warnings) = CompilerWorld::new(&input, None, &[], &[])
+            .unwrap()
+            .compile()
+            .unwrap();
+        assert!(
+            warnings.iter().all(|w| template == "rectangles"
+                && (w.ends_with("unknown font family: new computer modern sans")
+                    || w.ends_with("unknown font family: new computer modern sans math"))),
+            "{template}: {warnings:?}"
+        );
+        let p = lower::convert(&doc).unwrap();
+        assert!(p.diagnostics.is_empty(), "{template}: {:?}", p.diagnostics);
+        assert_eq!(p.slides.len(), 2);
+        let mut zip = Package::new(Cursor::new(pptx::write(&p).unwrap())).unwrap();
+        let master = slide_master(&mut zip, 1);
+        assert_eq!(master, slide_master(&mut zip, 2), "{template}");
+        let shared = text(&xml(&mut zip, &master));
+        assert!(shared.contains("Shared title"), "{template}: {shared}");
+        assert!(shared.contains("Shared speaker"), "{template}: {shared}");
+        assert!(!shared.contains("Repeated body"), "{template}");
+        assert_same_drawings(&p, &mut zip);
+    }
 }
 
 #[test]
@@ -694,4 +880,49 @@ Body left #h(1fr) Body right
     let master = slide_master(&mut zip, 1);
     assert!(text(&xml(&mut zip, &master)).contains("Shared footer"));
     assert!(!text(&xml(&mut zip, &master)).contains("Body left"));
+}
+
+#[test]
+fn polylux_overlays_alone_do_not_make_a_label_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("main.typ");
+    std::fs::write(
+        &input,
+        r#"
+#import "@preview/polylux:0.4.0": *
+#set page(width: 400pt, height: 240pt, margin: 30pt,
+  header: [Only this slide], footer: [Shared-looking label #h(1fr) #toolbox.slide-number])
+#set text(font: "Libertinus Serif")
+#slide[First step. #uncover(2)[Second step.]]
+"#,
+    )
+    .unwrap();
+    let (doc, _) = CompilerWorld::new(&input, None, &[], &[])
+        .unwrap()
+        .compile()
+        .unwrap();
+    for animations in [
+        lower::AnimationFormat::Native,
+        lower::AnimationFormat::Slides,
+    ] {
+        let p = lower::convert_with_options(
+            &doc,
+            &lower::Options {
+                animations,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        let mut zip = Package::new(Cursor::new(pptx::write(&p).unwrap())).unwrap();
+        for i in 1..=p.slides.len() {
+            let master = slide_master(&mut zip, i);
+            let shared = text(&xml(&mut zip, &master));
+            let local = text(&xml(&mut zip, &format!("ppt/slides/slide{i}.xml")));
+            for label in ["Only this slide", "Shared-looking label"] {
+                assert!(!shared.contains(label));
+                assert!(local.contains(label));
+            }
+        }
+    }
 }
