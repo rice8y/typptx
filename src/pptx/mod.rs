@@ -3,6 +3,7 @@
 mod animation;
 mod defaults;
 mod drawing;
+mod masters;
 mod math;
 mod package;
 mod table;
