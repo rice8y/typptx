@@ -166,7 +166,7 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
             )?;
         }
         let mut rels = Relationships::default();
-        rels.prepare_bullets(slide, &slide_part, &mut doc, &mut media)?;
+        rels.prepare_bullets(&slide.elements, &slide_part, &mut doc, &mut media)?;
         let mut shapes = defaults::shape_tree();
         let mut next_id = 2;
         let mut animation_targets = Vec::new();
@@ -220,37 +220,8 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
         } else {
             None
         };
-        for (index, target) in rels.links.iter().enumerate() {
-            let id = format!("link{}", index + 1);
-            match target {
-                LinkTarget::Url(url) => {
-                    slide_part.add_hyperlink_relationship(&mut doc, id, url.clone())?;
-                }
-                LinkTarget::Slide(number) => {
-                    let target = number
-                        .checked_sub(1)
-                        .and_then(|i| slide_parts.get(i))
-                        .context("internal link targets a nonexistent slide")?;
-                    slide_part.create_relationship_to_part_with_id(&mut doc, target.clone(), id)?;
-                }
-            }
-        }
-        let background = slide.background.map(|c| {
-            Box::new(p::Background {
-                background_choice: Some(p::BackgroundChoice::BackgroundProperties(Box::new(
-                    p::BackgroundProperties {
-                        background_properties_choice1: Some(
-                            p::BackgroundPropertiesChoice::SolidFill(Box::new(drawing::solid(c))),
-                        ),
-                        background_properties_choice2: Some(
-                            p::BackgroundPropertiesChoice2::EffectList(Default::default()),
-                        ),
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            })
-        });
+        rels.write(&slide_part, &mut doc, &slide_parts)?;
+        let background = defaults::background(slide.background);
         slide_part.set_root_element(
             &mut doc,
             p::Slide {

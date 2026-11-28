@@ -26,6 +26,24 @@ pub(super) fn slide_data() -> Box<p::CommonSlideData> {
         ..Default::default()
     })
 }
+pub(super) fn background(color: Option<[u8; 4]>) -> Option<Box<p::Background>> {
+    color.map(|c| {
+        Box::new(p::Background {
+            background_choice: Some(p::BackgroundChoice::BackgroundProperties(Box::new(
+                p::BackgroundProperties {
+                    background_properties_choice1: Some(p::BackgroundPropertiesChoice::SolidFill(
+                        Box::new(solid(c)),
+                    )),
+                    background_properties_choice2: Some(
+                        p::BackgroundPropertiesChoice2::EffectList(Default::default()),
+                    ),
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        })
+    })
+}
 pub(super) fn color_override() -> Option<Box<p::ColorMapOverride>> {
     Some(Box::new(p::ColorMapOverride {
         color_map_override_choice: Some(p::ColorMapOverrideChoice::MasterColorMapping),

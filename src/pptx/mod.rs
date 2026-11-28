@@ -14,7 +14,7 @@ use anyhow::{Result, ensure};
 use ooxmlsdk::{
     parts::{presentation_document::PresentationDocument, slide_part::SlidePart},
     schemas::{a, p},
-    sdk::SdkType,
+    sdk::{SdkPart, SdkType},
 };
 
 #[derive(Default)]
@@ -23,10 +23,10 @@ struct Media(
 );
 
 impl Media {
-    fn add(
+    fn add<P: SdkPart>(
         &mut self,
         doc: &mut PresentationDocument,
-        slide: &SlidePart,
+        slide: &P,
         ext: &str,
         bytes: &[u8],
     ) -> Result<String> {
@@ -58,14 +58,14 @@ struct Relationships {
     bullets: Vec<(Bullet, a::Blip)>,
 }
 impl Relationships {
-    fn prepare_bullets(
+    fn prepare_bullets<P: SdkPart>(
         &mut self,
-        slide: &Slide,
-        part: &SlidePart,
+        elements: &[Element],
+        part: &P,
         doc: &mut PresentationDocument,
         media: &mut Media,
     ) -> Result<()> {
-        for element in slide.elements.iter().flat_map(Element::walk) {
+        for element in elements.iter().flat_map(Element::walk) {
             let paragraphs: Vec<_> = match element {
                 Element::Text(t) => t.paragraphs.iter().collect(),
                 Element::Table(t) => t.cells.iter().flat_map(|c| &c.paragraphs).collect(),
@@ -117,6 +117,31 @@ impl Relationships {
         }
         self.links.push(target.clone());
         format!("link{}", self.links.len())
+    }
+
+    fn write<P: SdkPart>(
+        &self,
+        part: &P,
+        doc: &mut PresentationDocument,
+        slides: &[SlidePart],
+    ) -> Result<()> {
+        use anyhow::Context;
+        for (index, target) in self.links.iter().enumerate() {
+            let id = format!("link{}", index + 1);
+            match target {
+                LinkTarget::Url(url) => {
+                    part.add_hyperlink_relationship(doc, id, url.clone())?;
+                }
+                LinkTarget::Slide(number) => {
+                    let target = number
+                        .checked_sub(1)
+                        .and_then(|i| slides.get(i))
+                        .context("internal link targets a nonexistent slide")?;
+                    part.create_relationship_to_part_with_id(doc, target.clone(), id)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -192,12 +217,12 @@ fn centipt(points: f64) -> i64 {
     (points * 100.).round() as i64
 }
 
-fn element_node(
+fn element_node<P: SdkPart>(
     element: &Element,
     next_id: &mut usize,
     rels: &mut Relationships,
     doc: &mut PresentationDocument,
-    slide_part: &SlidePart,
+    slide_part: &P,
     media: &mut Media,
 ) -> Result<p::ShapeTreeChoice> {
     if let Element::Linked { target, element } = element {
