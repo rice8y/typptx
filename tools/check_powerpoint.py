@@ -188,7 +188,7 @@ def pdf_snapshot(path, manifest):
     try:
         import pdfplumber
     except ImportError as exc:
-        raise RuntimeError("PDF checks need pdfplumber: python -m pip install -r tools/powerpoint-qa-requirements.txt") from exc
+        raise RuntimeError("PDF checks need pdfplumber: python -m pip install -r tools/powerpoint-check-requirements.txt") from exc
     with pdfplumber.open(path) as pdf:
         return {
             "pages": len(pdf.pages), "metadata": pdf.metadata,
@@ -381,5 +381,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile, ET.ParseError, RuntimeError) as exc:
-        print(f"PowerPoint QA: {exc}", file=sys.stderr)
+        print(f"PowerPoint check: {exc}", file=sys.stderr)
         sys.exit(2)

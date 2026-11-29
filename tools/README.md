@@ -1,6 +1,6 @@
 # PowerPoint regression checks
 
-`powerpoint_qa.py` checks three kinds of evidence separately:
+`check_powerpoint.py` checks three kinds of evidence separately:
 
 - PPTX package: native tables, equations, column widths, row heights, and pictures.
 - Local PDF export: text, line breaks, glyph positions, and bounds in declared regions.
@@ -13,13 +13,13 @@ Package success does not prove that PowerPoint renders the file correctly. Missi
 Python 3.11+ is sufficient for package checks and harness tests. PDF checks also need `pdfplumber`:
 
 ```sh
-python -m pip install -r tools/powerpoint-qa-requirements.txt
+python -m pip install -r tools/powerpoint-check-requirements.txt
 python -m unittest discover -s tools -p 'test_*.py'
-cargo run -- tests/fixtures/powerpoint/text-layout.typ --strict -o build/qa/input.pptx
-python tools/powerpoint_qa.py \
+cargo run -- tests/fixtures/powerpoint/text-layout.typ --strict -o build/powerpoint-checks/input.pptx
+python tools/check_powerpoint.py \
   --manifest tests/fixtures/powerpoint/text-layout.json \
-  --pptx build/qa/input.pptx --pdf build/qa/powerpoint.pdf \
-  --output build/qa/report.json
+  --pptx build/powerpoint-checks/input.pptx --pdf build/powerpoint-checks/powerpoint.pdf \
+  --output build/powerpoint-checks/report.json
 ```
 
 Export `powerpoint.pdf` with the desktop PowerPoint local PDF exporter. On macOS, select **Best for printing** each time; the export dialog can reset to its online option. Use a separate output copy to test saving and editing. The source deck is never a save target.
@@ -94,7 +94,7 @@ Provide the corresponding `--roundtrip-pptx`, `--edited-pptx`, `--roundtrip-pdf`
 `powerpoint_roundtrip.ps1` opens a copy in desktop PowerPoint, exports locally, saves and reopens it, edits the declared native cell, saves and reopens it again, and exports both results. It writes the evidence record automatically. It refuses to reuse an existing PowerPoint session or overwrite an evidence directory.
 
 ```powershell
-tools/powerpoint_roundtrip.ps1 -Presentation build/qa/input.pptx `
+tools/powerpoint_roundtrip.ps1 -Presentation build/powerpoint-checks/input.pptx `
   -Manifest tests/fixtures/powerpoint/text-layout.json `
   -OutputDirectory build/office-run
 ```
