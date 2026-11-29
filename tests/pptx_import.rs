@@ -5,6 +5,9 @@ use std::{
 };
 use typptx::{ir::*, lower, pptx, typst_source, world::CompilerWorld};
 
+#[path = "pptx_import/reflow.rs"]
+mod reflow;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");
@@ -35,7 +38,10 @@ fn compile_import_with(
     let bundle = typst_source::write_with_options(
         p,
         "deck.assets",
-        &typst_source::Options { slide_package },
+        &typst_source::Options {
+            slide_package,
+            layout: typst_source::LayoutMode::Fixed,
+        },
     )
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -1169,6 +1175,7 @@ fn rendered_samples(p: &Presentation, points: &[[u32; 2]]) -> Vec<[u8; 4]> {
         "assets",
         &typst_source::Options {
             slide_package: typst_source::SlidePackage::Plain,
+            layout: typst_source::LayoutMode::Fixed,
         },
     )
     .unwrap();

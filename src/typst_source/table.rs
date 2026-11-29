@@ -4,6 +4,14 @@ use anyhow::Result;
 
 impl Writer {
     pub(super) fn table(&mut self, table: &Table) -> Result<String> {
+        self.table_layout(table, false)
+    }
+
+    pub(super) fn flow_table(&mut self, table: &Table) -> Result<String> {
+        self.table_layout(table, true)
+    }
+
+    fn table_layout(&mut self, table: &Table, reflow: bool) -> Result<String> {
         let tracks = |values: &[f64]| {
             values
                 .iter()
@@ -12,7 +20,11 @@ impl Writer {
         };
         let mut entries = Vec::new();
         for cell in &table.cells {
-            let mut content = self.paragraphs(&cell.paragraphs, 1., cell.wrap)?;
+            let mut content = if reflow {
+                self.flow_paragraphs(&cell.paragraphs, "table")?
+            } else {
+                self.paragraphs(&cell.paragraphs, 1., cell.wrap)?
+            };
             let vertical = match cell.vertical_alignment.as_str() {
                 "ctr" => "horizon",
                 "b" => "bottom",
@@ -40,8 +52,19 @@ impl Writer {
                     number(width.max(0.01))
                 );
             }
-            entries.push(format!("table.cell(x: {}, y: {}, colspan: {}, rowspan: {}, fill: {fill}, align: left + {vertical}, inset: (top: {}pt, right: {}pt, bottom: {}pt, left: {}pt))[{content}]",
-                cell.column,cell.row,cell.column_span,cell.row_span,number(top),number(right),number(bottom),number(left)));
+            let inset = if reflow {
+                "pptx-cell-inset".into()
+            } else {
+                format!(
+                    "(top: {}pt, right: {}pt, bottom: {}pt, left: {}pt)",
+                    number(top),
+                    number(right),
+                    number(bottom),
+                    number(left)
+                )
+            };
+            entries.push(format!("table.cell(x: {}, y: {}, colspan: {}, rowspan: {}, fill: {fill}, align: left + {vertical}, inset: {inset})[{content}]",
+                cell.column,cell.row,cell.column_span,cell.row_span));
         }
         for (r, row) in table.horizontal_borders.iter().enumerate() {
             for (c, line) in row.iter().enumerate() {
@@ -65,10 +88,25 @@ impl Writer {
                 }
             }
         }
+        let columns = if reflow {
+            let total = table.column_widths.iter().sum::<f64>().max(0.01);
+            table
+                .column_widths
+                .iter()
+                .map(|w| format!("{}fr,", number(w / total)))
+                .collect()
+        } else {
+            tracks(&table.column_widths)
+        };
+        let rows = if reflow {
+            "auto,".repeat(table.row_heights.len())
+        } else {
+            tracks(&table.row_heights)
+        };
         Ok(format!(
             "#table(columns: ({}), rows: ({}), stroke: none, inset: 0pt,\n  {}\n)",
-            tracks(&table.column_widths),
-            tracks(&table.row_heights),
+            columns,
+            rows,
             entries.join(",\n  ")
         ))
     }

@@ -232,6 +232,7 @@ fn import_pptx(args: Args) -> Result<()> {
         &format!("{stem}.assets"),
         &typst_source::Options {
             slide_package: args.typst_format.unwrap_or_default(),
+            layout: typst_source::LayoutMode::default(),
         },
     )?;
     let parent = output.parent().unwrap_or(Path::new("."));

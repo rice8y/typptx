@@ -91,6 +91,9 @@ impl Writer {
 
 "#,
         );
+        if let Some(flow_theme) = &self.reflow {
+            theme.push_str(&flow_theme.source());
+        }
         for (i, layout) in layouts.iter().enumerate() {
             theme.push_str(&format!("// Shared master/layout variant {}\n#let layout-{} = config-page(width: {}pt, height: {}pt, fill: {}, background: [\n",
                 i+1, i+1, number(layout.width), number(layout.height), layout.background.map_or("none".into(), color)));
@@ -127,29 +130,34 @@ impl Writer {
                 .as_ref()
                 .map(|s| s.decorations.as_slice())
                 .unwrap_or(&[]);
-            for (i, element) in slide.elements.iter().enumerate() {
-                if decorations.contains(&i) {
-                    continue;
-                }
-                let content = self.element(element, [0., 0.])?;
-                if let Some(animation) = animated {
-                    let states: Vec<_> = animation
-                        .steps
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| s.visible.contains(&i))
-                        .map(|(i, _)| i + 1)
-                        .collect();
-                    if states.len() == repeat {
-                        source.push_str(&content);
-                    } else {
-                        let states = states.iter().map(|n| format!("{n},")).collect::<String>();
-                        source.push_str(&format!(
-                            "    #if ({states}).contains(self.subslide) [\n{content}    ]\n"
-                        ));
+            if let Some(flow) = self.reflow_slide(slide, index)? {
+                source.push_str(&flow);
+            } else {
+                source.push_str(&self.reflow_reason(slide));
+                for (i, element) in slide.elements.iter().enumerate() {
+                    if decorations.contains(&i) {
+                        continue;
                     }
-                } else {
-                    source.push_str(&content);
+                    let content = self.element(element, [0., 0.])?;
+                    if let Some(animation) = animated {
+                        let states: Vec<_> = animation
+                            .steps
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| s.visible.contains(&i))
+                            .map(|(i, _)| i + 1)
+                            .collect();
+                        if states.len() == repeat {
+                            source.push_str(&content);
+                        } else {
+                            let states = states.iter().map(|n| format!("{n},")).collect::<String>();
+                            source.push_str(&format!(
+                                "    #if ({states}).contains(self.subslide) [\n{content}    ]\n"
+                            ));
+                        }
+                    } else {
+                        source.push_str(&content);
+                    }
                 }
             }
             for link in &slide.links {
