@@ -401,6 +401,52 @@ fn math_links_emphasis_and_literal_text_survive_reflow() {
 }
 
 #[test]
+fn cli_defaults_to_reflow_and_allows_explicit_fixed_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.pptx");
+    fs::write(
+        &path,
+        fixture(
+            &prose(1, "body", [40., 30., 640., 400.], &para("Editable body")),
+            vec![],
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fs::read_to_string(path.with_extension("typ"))
+            .unwrap()
+            .contains("#pptx-flow(")
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&path)
+        .args(["--typst-layout", "fixed"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        !fs::read_to_string(path.with_extension("typ"))
+            .unwrap()
+            .contains("#pptx-flow(")
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(path.with_extension("typ"))
+        .args(["--typst-layout", "fixed"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("only available for PPTX input"));
+}
+
+#[test]
 fn a_separate_larger_top_line_is_reconstructed_as_a_title() {
     let p = import(
         &[

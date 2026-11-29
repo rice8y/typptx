@@ -53,6 +53,7 @@ typptx slides.pptx -o imported.typ
 | `--strict` | Fail on any diagnostic |
 | `--allow-image-fallback` | Export only unsupported content as images and report each fallback |
 | `--typst-format touying\|plain` | PPTX input: Touying custom theme (default) or package-free Typst |
+| `--typst-layout reflow\|fixed` | PPTX input: reconstruct flow layout (default) or retain source coordinates |
 | `--skip-unsupported` | PPTX input: explicitly permit omissions reported in diagnostics |
 
 See `typptx --help` for all options.
