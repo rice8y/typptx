@@ -73,24 +73,21 @@ assets/         # images and fonts, when needed
 
 Edit `theme/typography.typ` to change fonts, sizes, and spacing.
 
+Text reflows by default; diagrams and ambiguous layouts retain their coordinates. Use `--typst-layout fixed` to preserve source positions throughout.
+
 The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
-
-PPTX import reads EMF/WMF and TIFF pictures, text highlights and columns, capitalization and font-supported small caps, rotated text and table cells, plain WordArt, and editable embedded EOT fonts (including MTX compression). The 187 DrawingML preset geometries retain their adjustment guides and paths. Bitmap color replacement includes transparent colors.
-
-Cached bar, line, area, scatter, pie, doughnut, radar, and combined charts become editable marks and labels. Numeric and logarithmic axes, saved axis limits, and fixed, percentage, or cached custom error bars are supported. Automatic layout may differ from Office, and linked workbooks are not evaluated.
 
 ### Themes and slide masters
 
-Repeated Typst backgrounds and page decorations become shared PowerPoint slide masters, editable under **View → Slide Master**. This works with `set page(...)` and custom templates. Slide-specific or overlapping decorations stay on individual slides.
+Repeated backgrounds and decorations become shared PowerPoint slide masters, editable under **View → Slide Master**.
 
 ## Limitations
 
-- Layout may change. All pages must have the same dimensions, and fonts that cannot be embedded must be installed locally.
-- Complex lists, tables, and transformed content may use separate objects or require `--allow-image-fallback`.
-- Inline graphics and changed animation states may need separate edits.
-- PPTX import uses fixed coordinates and does not recover original Typst macros.
-- Office chart layout, blurred shadows, and font-dependent wrapping can differ. Unsupported path-gradient fills are reported rather than replaced by a shifted gradient.
-- Smoothed chart curves, trendlines, statistical error bars, 3D charts, warped WordArt, and CJK vertical typesetting remain unsupported. Rotated horizontal text is supported.
+- Typst input pages must have the same dimensions. Fonts that are not embedded must be installed locally.
+- Complex content may use separate objects or require `--allow-image-fallback` when exporting to PPTX.
+- Reflow can exceed a slide's height. Split the content or adjust the theme when compilation reports overflow.
+- Imported charts become shapes and labels. Linked workbooks are not evaluated.
+- Some Office chart features, gradients, and effects, as well as warped WordArt and CJK vertical typesetting, are unsupported.
 - Unsupported PPTX objects stop conversion. Use `--report` for details or `--skip-unsupported` to omit them.
 
 ## License
