@@ -1,0 +1,98 @@
+use super::{child, nice_step, number, val, value};
+use anyhow::{Result, ensure};
+use roxmltree::Node;
+
+pub(super) struct Scale {
+    pub low: f64,
+    pub high: f64,
+    pub ticks: Vec<f64>,
+    logarithm: Option<f64>,
+    reversed: bool,
+}
+
+impl Scale {
+    pub fn new(axis: Option<Node<'_, '_>>, mut low: f64, mut high: f64) -> Result<Self> {
+        let scaling = axis.and_then(|n| child(n, "scaling"));
+        let logarithm = scaling
+            .and_then(|n| child(n, "logBase"))
+            .map(|n| number(n, "val", 10.));
+        let minimum = scaling
+            .and_then(|n| child(n, "min"))
+            .map(|n| number(n, "val", low));
+        let maximum = scaling
+            .and_then(|n| child(n, "max"))
+            .map(|n| number(n, "val", high));
+        let mut ticks = Vec::new();
+        if let Some(base) = logarithm {
+            ensure!(
+                base.is_finite() && (2.0..=1000.0).contains(&base),
+                "invalid logarithmic chart base"
+            );
+            low = minimum.unwrap_or(low);
+            high = maximum.unwrap_or(high);
+            ensure!(
+                low.is_finite() && high.is_finite() && low > 0. && high >= low,
+                "logarithmic chart axes require positive data and limits"
+            );
+            low = minimum.unwrap_or_else(|| base.powf(low.log(base).floor()));
+            high = maximum.unwrap_or_else(|| base.powf(high.log(base).ceil()));
+            if high == low && maximum.is_none() {
+                high *= base;
+            }
+            ensure!(
+                high > low && low > 0. && high.is_finite(),
+                "invalid logarithmic chart range"
+            );
+            let start = (low.log(base) - 1e-10).ceil();
+            let end = (high.log(base) + 1e-10).floor();
+            ensure!(end - start < 1000., "excessive logarithmic chart ticks");
+            for i in 0..=((end - start).max(-1.) as i32) {
+                ticks.push(base.powf(start + f64::from(i)));
+            }
+        } else {
+            if high == low {
+                high = low + 1.;
+            }
+            low = minimum.unwrap_or(low);
+            high = maximum.unwrap_or(high);
+            let default = nice_step((high - low).max(f64::EPSILON) / 5.);
+            let step = axis.map_or(default, |n| value(n, "majorUnit", default));
+            ensure!(step > 0. && step.is_finite(), "invalid chart axis step");
+            low = minimum.unwrap_or((low / step).floor() * step);
+            high = maximum.unwrap_or((high / step).ceil() * step);
+            if high == low {
+                high = low + step;
+            }
+            ensure!(
+                low.is_finite() && high.is_finite() && high > low && (high - low) / step <= 1000.,
+                "invalid or excessive chart axis range"
+            );
+            let count = ((high - low) / step + 1e-6).floor() as usize;
+            ticks.extend((0..=count).map(|i| low + i as f64 * step));
+        }
+        Ok(Self {
+            low,
+            high,
+            ticks,
+            logarithm,
+            reversed: scaling.is_some_and(|n| val(n, "orientation", "minMax") == "maxMin"),
+        })
+    }
+
+    pub fn fraction(&self, value: f64) -> f64 {
+        let f = if self.logarithm.is_some() {
+            if value <= 0. {
+                0.
+            } else {
+                (value.ln() - self.low.ln()) / (self.high.ln() - self.low.ln())
+            }
+        } else {
+            (value - self.low) / (self.high - self.low)
+        };
+        if self.reversed { 1. - f } else { f }
+    }
+
+    pub fn contains(&self, value: f64) -> bool {
+        (self.low..=self.high).contains(&value)
+    }
+}

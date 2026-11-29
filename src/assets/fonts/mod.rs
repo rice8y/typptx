@@ -129,7 +129,7 @@ fn editable(flags: u16) -> bool {
     flags & 0x0200 == 0 && (flags & 0x000e == 0 || flags & 0x0008 != 0)
 }
 
-/// Decode uncompressed EOT font data for a generated Typst asset. Keep the
+/// Decode EOT (including MicroType Express compression) font data for a generated Typst asset. Keep the
 /// original EOT in the IR so writing the imported presentation back to PPTX
 /// retains the Office font container. EOT layout: https://www.w3.org/submissions/EOT/
 pub(crate) fn embedded_sfnt(data: &[u8]) -> Option<Vec<u8>> {
@@ -140,7 +140,6 @@ pub(crate) fn embedded_sfnt(data: &[u8]) -> Option<Vec<u8>> {
         if data.get(34..36)? != [0x4c, 0x50]
             || u32le(0)? as usize != data.len()
             || !matches!(u32le(8)?, 0x10000 | 0x20001 | 0x20002)
-            || u32le(12)? & 0x4 != 0
             || !editable(u16::from_le_bytes(data.get(32..34)?.try_into().ok()?))
         {
             return None;
@@ -149,13 +148,7 @@ pub(crate) fn embedded_sfnt(data: &[u8]) -> Option<Vec<u8>> {
         if start < 82 {
             return None;
         }
-        let mut font = data.get(start..)?.to_vec();
-        if u32le(12)? & 0x10000000 != 0 {
-            for byte in &mut font {
-                *byte ^= 0x50;
-            }
-        }
-        font
+        eotrs::decode(data)?.data
     };
     use write_fonts::read::TableProvider;
     let face = write_fonts::read::FontRef::from_index(&font, 0).ok()?;

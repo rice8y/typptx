@@ -36,6 +36,8 @@ def package_binary(root: Path, binary: Path, platform: str, version: str, output
         "assets/logo.svg": root / "assets/logo.svg",
         "licenses/hb-subset-MIT.md": root / "vendor/hb-subset/LICENSE.md",
         "licenses/HarfBuzz-COPYING": root / "vendor/hb-subset/harfbuzz/COPYING",
+        "licenses/Apache-POI-LICENSE": root / "assets/ooxml/LICENSE",
+        "licenses/Apache-POI-NOTICE": root / "assets/ooxml/NOTICE",
     }
     for path in files.values():
         if not path.is_file() or path.stat().st_size == 0:

@@ -120,6 +120,7 @@ pub(super) fn table(table: &Table, id: usize, rels: &mut Relationships) -> p::Gr
                     top_margin: Some(coordinate32(cell.text_inset[0])),
                     bottom_margin: Some(coordinate32(cell.text_inset[2])),
                     anchor: Some(enumeration(&cell.vertical_alignment)),
+                    vertical: cell.vertical.as_deref().map(enumeration),
                     left_border_line_properties: Some(border!(
                         table.vertical_borders[row][column].as_ref(),
                         LeftBorderLineProperties,

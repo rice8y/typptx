@@ -30,6 +30,9 @@ impl Rect {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TextStyle {
+    /// DrawingML capitalization: `all`, `small`, or absent for unchanged case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capitalization: Option<String>,
     #[serde(default)]
     pub rtl: bool,
     pub font: String,
@@ -56,6 +59,8 @@ pub struct TextStyle {
     pub fill: Option<Brush>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<Stroke>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 4]>,
     pub language: String,
 }
 
@@ -310,6 +315,13 @@ pub struct ParagraphLine {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TextBlock {
+    /// Original PowerPoint placeholder role, before resolving it to text/list.
+    /// This is evidence for reconstruction, not a request to preserve line layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// Independent clockwise text-body rotation in degrees (DrawingML).
+    #[serde(default)]
+    pub text_rotation: f64,
     /// Text-frame margins in top, right, bottom, left order.
     #[serde(default)]
     pub inset: [f64; 4],
@@ -328,6 +340,14 @@ pub struct TextBlock {
     /// Native text fitting for bounded code blocks (1.0 keeps the source size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_scale: Option<f64>,
+    /// DrawingML text columns; zero/one uses a single frame.
+    #[serde(default)]
+    pub columns: u32,
+    #[serde(default)]
+    pub column_spacing: f64,
+    /// Plain WordArt stretches its glyph bounds to the shape rectangle.
+    #[serde(default)]
+    pub fit_to_frame: bool,
     pub source_id: String,
     pub role: String,
     pub bounds: Rect,
@@ -337,6 +357,9 @@ pub struct TextBlock {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TableCell {
+    /// Rotated horizontal text (`vert` or `vert270`), not CJK vertical typesetting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical: Option<String>,
     pub wrap: bool,
     pub row: usize,
     pub column: usize,

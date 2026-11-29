@@ -36,6 +36,218 @@ fn xml(p: &Presentation) -> String {
 }
 
 #[test]
+fn placed_diagram_labels_keep_separate_text_boxes_at_source_positions() {
+    let (p, capture) = compile_with_capture(
+        r#"#box(width:500pt,height:200pt)[
+          #place(dx:20pt,dy:50pt)[reading]
+          #place(dx:210pt,dy:50pt)[eof]
+          #place(dx:380pt,dy:50pt)[closed]
+          #place(dx:180pt,dy:130pt)[close()]
+        ]"#,
+    );
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let boxes: Vec<_> = p.slides[0]
+        .elements
+        .iter()
+        .flat_map(Element::walk)
+        .filter_map(|e| match e {
+            Element::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 4);
+    for leaf in &capture.pages[0] {
+        let FrameItem::Text(text) = &leaf.item else {
+            continue;
+        };
+        let matches: Vec<_> = boxes
+            .iter()
+            .filter(|t| {
+                t.paragraphs
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == text.text.as_str()
+            })
+            .collect();
+        assert_eq!(matches.len(), 1, "{}", text.text);
+        let block = matches[0];
+        assert!((block.bounds.x - leaf.position.0).abs() < 0.01);
+        let ascent = text.font.metrics().ascender.at(text.size).to_pt();
+        assert!((block.bounds.y + ascent - leaf.position.1).abs() < 0.01);
+    }
+    xml(&p);
+}
+
+#[test]
+fn equation_body_and_qed_number_are_emitted_once_in_their_own_positions() {
+    let (p, capture) = compile_with_capture(
+        r#"#set math.equation(
+            numbering: (..) => [#h(1fr)#box($square.stroked$)],
+            number-align: bottom,
+        )
+        $ n! + 2, quad n! + 3, quad dots, quad n! + n $"#,
+    );
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let boxes: Vec<_> = p.slides[0]
+        .elements
+        .iter()
+        .flat_map(Element::walk)
+        .filter_map(|e| match e {
+            Element::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 2);
+    let body = boxes.iter().find(|t| t.role == "equation").unwrap();
+    assert_eq!(body.paragraphs[0].runs.len(), 1);
+    assert_eq!(body.paragraphs[0].alignment, "ctr");
+    assert!(body.paragraphs[0].runs[0].text.contains("n! + 2"));
+    let qed = boxes.iter().find(|t| t.role != "equation").unwrap();
+    assert_eq!(qed.paragraphs[0].runs.len(), 1);
+    assert_eq!(qed.paragraphs[0].runs[0].text, "□");
+    assert_eq!(qed.paragraphs[0].alignment, "l");
+    let source = capture.pages[0]
+        .iter()
+        .find(|leaf| matches!(&leaf.item, FrameItem::Text(t) if t.text.as_str() == "□"))
+        .unwrap();
+    assert!((qed.bounds.x - source.position.0).abs() < 0.01);
+    assert!(qed.bounds.x > 550.);
+    let s = xml(&p);
+    let doc = roxmltree::Document::parse(&s).unwrap();
+    assert_eq!(
+        doc.descendants()
+            .filter(|n| n.tag_name().name() == "oMath")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn display_equation_number_is_text_instead_of_a_duplicate_equation() {
+    let (p, capture) =
+        compile_with_capture("#set math.equation(numbering: \"(1)\")\n$ x + y = 2 $");
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let s = xml(&p);
+    let doc = roxmltree::Document::parse(&s).unwrap();
+    assert_eq!(
+        doc.descendants()
+            .filter(|n| n.tag_name().name() == "oMath")
+            .count(),
+        1
+    );
+    let number = p.slides[0]
+        .elements
+        .iter()
+        .flat_map(Element::walk)
+        .find_map(|e| match e {
+            Element::Text(t)
+                if t.paragraphs
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .any(|r| r.text == "(1)" && r.math.is_none()) =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("editable equation number");
+    let source = capture.pages[0]
+        .iter()
+        .find(|l| matches!(&l.item, FrameItem::Text(t) if t.text.as_str() == "(1)"))
+        .unwrap();
+    assert!((number.bounds.x - source.position.0).abs() < 0.01);
+}
+
+#[test]
+fn outline_keeps_source_wraps_leader_advances_and_shape_navigation() {
+    let (p, capture) = compile_with_capture(
+        r#"#set heading(numbering: "1.")
+        #block(width:230pt)[#outline(title:none)]
+        #pagebreak()
+        = A long heading that wraps onto several lines in the outline
+        = Short heading"#,
+    );
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let entries: Vec<_> = p.slides[0]
+        .elements
+        .iter()
+        .flat_map(Element::walk)
+        .filter_map(|e| match e {
+            Element::Text(t) if t.role == "outline" => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entries.len(), 2);
+    for entry in &entries {
+        let node = capture
+            .nodes
+            .iter()
+            .find(|n| n.id() == entry.source_id)
+            .unwrap();
+        let leaves: Vec<_> = node.pages[&0]
+            .leaves
+            .iter()
+            .map(|&id| &capture.pages[0][id])
+            .filter_map(|leaf| match &leaf.item {
+                FrameItem::Text(t) => Some((leaf, t)),
+                _ => None,
+            })
+            .collect();
+        let mut baselines: Vec<_> = leaves.iter().map(|(l, _)| l.position.1).collect();
+        baselines.sort_by(f64::total_cmp);
+        baselines.dedup_by(|a, b| (*a - *b).abs() < 0.1);
+        let paragraph = &entry.paragraphs[0];
+        assert_eq!(
+            paragraph
+                .runs
+                .iter()
+                .map(|r| r.text.matches('\n').count())
+                .sum::<usize>(),
+            baselines.len() - 1
+        );
+        assert!(
+            paragraph
+                .runs
+                .iter()
+                .all(|r| r.hyperlink == Some(LinkTarget::Slide(2)) && !r.style.underline)
+        );
+        let dots: Vec<_> = leaves
+            .iter()
+            .filter(|(_, t)| t.text.as_str() == ".")
+            .collect();
+        assert!(dots.len() > 1);
+        let source_width = dots.last().unwrap().0.position.0
+            + dots.last().unwrap().1.width().to_pt()
+            - dots[0].0.position.0;
+        let advances: Vec<_> = paragraph
+            .runs
+            .iter()
+            .filter(|r| r.text.chars().all(|c| c == '.'))
+            .flat_map(|r| r.advances.iter().map(|a| a.shaped * r.style.size))
+            .collect();
+        assert_eq!(advances.len(), dots.len());
+        assert!((advances.iter().sum::<f64>() - source_width).abs() < 0.01);
+    }
+    let paragraph = &entries[0].paragraphs[0];
+    assert!(paragraph.runs.iter().any(|r| r.text.contains('\n')));
+    assert!(paragraph.margin_left > 0.);
+    assert_eq!(paragraph.indent, -paragraph.margin_left);
+    let s = xml(&p);
+    let doc = roxmltree::Document::parse(&s).unwrap();
+    let links: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "hlinkClick")
+        .collect();
+    assert_eq!(links.len(), 2);
+    for link in links {
+        assert_eq!(link.parent().unwrap().tag_name().name(), "cNvPr");
+        assert_eq!(link.attribute("action"), Some("ppaction://hlinksldjump"));
+    }
+}
+
+#[test]
 fn source_kerning_and_inline_feature_overrides_survive_capture() {
     let (p, c) = compile_with_capture(
         r#"

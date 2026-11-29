@@ -43,6 +43,7 @@ pub(in crate::lower) fn paragraph(
         .unwrap_or(false);
     let raw_block = is_raw_block(capture, page, ids);
     let svg_math = capture.has_fixed_math_layout(page, ids);
+    let outline = super::is_outline_entry(capture, page, ids);
     let mut runs: Vec<Run> = Vec::new();
     let mut baselines: Vec<f64> = Vec::new();
     let mut ascent: f64 = 0.0;
@@ -57,7 +58,7 @@ pub(in crate::lower) fn paragraph(
         right: f64::NEG_INFINITY,
         ..Default::default()
     }];
-    for &id in ids {
+    for (offset, &id) in ids.iter().enumerate() {
         let leaf = &capture.pages[page][id];
         let FrameItem::Text(text) = &leaf.item else {
             continue;
@@ -100,6 +101,8 @@ pub(in crate::lower) fn paragraph(
         }
         let info = text.font.info();
         let style = TextStyle {
+            capitalization: None,
+            highlight: None,
             rtl: unicode_bidi::BidiInfo::new(&text.text, None)
                 .paragraphs
                 .first()
@@ -163,10 +166,11 @@ pub(in crate::lower) fn paragraph(
                     && owner.is_some_and(|owner| leaf.ancestors.contains(&owner))
             })
             .count();
-        // Code needs the source's visual line boundaries, including soft
-        // wraps. Keep a single editable paragraph with native line breaks;
-        // inline raw text in prose must still reflow with its paragraph.
-        let breaks = explicit_breaks.max(usize::from((raw_block || svg_math) && new_line));
+        // Code, fixed math and outline entries need the source's visual line
+        // boundaries, including soft wraps. Keep a single editable paragraph
+        // with native breaks; ordinary prose still reflows with its paragraph.
+        let breaks =
+            explicit_breaks.max(usize::from((raw_block || svg_math || outline) && new_line));
         if breaks > 0 {
             let mut br = run.clone();
             br.text = "\n".repeat(breaks);
@@ -285,7 +289,36 @@ pub(in crate::lower) fn paragraph(
         if run.math.is_some() || run.text != text.text.as_str() {
             push_run(&mut runs, run);
         } else {
-            for part in crate::lower::text::shaping::segments(run, text, scale) {
+            let mut parts = crate::lower::text::shaping::segments(run, text, scale);
+            // Repeated leaders are independently positioned copies, not
+            // adjacent punctuation. Store each inter-copy gap in the final
+            // glyph advance so the leader and its following page number stay
+            // in one native paragraph.
+            let repeat = |leaf: &crate::compiler::capture::Leaf| {
+                leaf.ancestors
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&n| capture.nodes[n].content.elem().name() == "repeat")
+            };
+            if let Some(owner) = repeat(leaf)
+                && let Some(next) = ids[offset + 1..]
+                    .iter()
+                    .map(|&i| &capture.pages[page][i])
+                    .find(|l| matches!(l.item, FrameItem::Text(_)))
+                && repeat(next) == Some(owner)
+                && (next.position.1 - leaf.position.1).abs() < 0.1
+                && let Some(last) = parts.last_mut().filter(|p| p.advances.len() == 1)
+            {
+                let gap = next.position.0 - leaf.position.0 - text.width().to_pt() * scale;
+                if gap > 0.01 {
+                    last.style.letter_spacing += gap;
+                    last.advances[0].shaped += gap / last.style.size;
+                    last.source_width =
+                        last.source_width.map(|width| width + gap / last.style.size);
+                }
+            }
+            for part in parts {
                 push_run(&mut runs, part);
             }
         }

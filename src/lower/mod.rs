@@ -148,27 +148,33 @@ fn convert_document(
                 let Some(np) = node.pages.get(&page_idx) else {
                     continue;
                 };
-                if np.leaves.is_empty()
-                    || np.leaves.iter().any(|&i| used[i] || blocked[i].is_some())
-                {
+                if np.leaves.is_empty() {
                     continue;
                 }
                 if parent_structure(&capture, idx).is_some() {
                     continue;
                 }
-                // Artifacts (headers/footers) can be nested inside a paragraph
-                // whose layout spans pages. They belong to separate objects.
+                // Page decorations and explicitly placed content are separate
+                // layout flows, even when their tags occur inside a paragraph.
+                // Equation numbers (including QED symbols) likewise have their
+                // own paragraph and must not consume the equation's glyphs.
                 let ids: Vec<_> = np
                     .leaves
                     .iter()
                     .copied()
                     .filter(|&id| {
                         !leaves[id].ancestors.iter().any(|&n| {
-                            n > idx && capture.nodes[n].content.elem().name() == "artifact"
+                            n > idx
+                                && (capture.nodes[n].content.elem().name() == "artifact"
+                                    || matches!(kind, Kind::Paragraph | Kind::Heading)
+                                        && capture.nodes[n].content.elem().name() == "place"
+                                    || kind == Kind::Equation
+                                        && !capture.svg_math.contains(&idx)
+                                        && capture.nodes[n].kind == Kind::Paragraph)
                         })
                     })
                     .collect();
-                if ids.is_empty() {
+                if ids.is_empty() || ids.iter().any(|&i| used[i] || blocked[i].is_some()) {
                     continue;
                 }
                 match structure(&capture, idx, page_idx, &ids, options) {

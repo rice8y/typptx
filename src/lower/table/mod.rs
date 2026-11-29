@@ -310,6 +310,7 @@ pub(super) fn table(
                 || paragraphs.iter().any(|p| p.bullet.is_some())
                 || baselines.windows(2).any(|b| (b[1] - b[0]).abs() > 0.1));
         cells.push(TableCell {
+            vertical: None,
             wrap,
             row,
             column,
@@ -343,6 +344,7 @@ pub(super) fn table(
                     "incomplete table grid"
                 );
                 cells.push(TableCell {
+                    vertical: None,
                     row,
                     column,
                     row_span: 1,

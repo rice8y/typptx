@@ -1,11 +1,17 @@
 //! Read package relationships and resolve slide inheritance into the shared IR.
 mod animation;
+mod chart;
 mod geometry;
+mod inheritance;
+mod line_ends;
 mod math;
+mod metafile;
 mod package;
+mod picture_effects;
 mod table;
 mod text;
 mod theme;
+mod transforms;
 
 use crate::ir::*;
 use anyhow::{Context as _, Result, bail, ensure};
@@ -78,6 +84,7 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
             &package,
             path,
             page + 1,
+            number(doc.root_element(), "firstSlideNum", 1.) as i64 + page as i64,
             (width, height),
             &indices,
             &default_theme,
@@ -133,7 +140,9 @@ pub(super) struct Context<'a> {
     theme: Theme,
     indices: &'a BTreeMap<String, usize>,
     table_styles: &'a str,
+    parts: Vec<(&'a str, &'a str)>,
     page: usize,
+    slide_number: i64,
     part: String,
     source: String,
     targets: BTreeMap<String, Vec<usize>>,
@@ -152,6 +161,60 @@ impl Context<'_> {
             source: None,
             span: None,
         });
+    }
+    fn check_gradient(&mut self, node: Node<'_, '_>) {
+        if let Some(path) = child(node, "gradFill")
+            .or_else(|| (node.tag_name().name() == "gradFill").then_some(node))
+            .and_then(|n| child(n, "path"))
+        {
+            if path.attribute("path").is_some_and(|p| p != "circle") {
+                self.issue(
+                    "unsupported_pptx_gradient",
+                    "Non-circular path gradients cannot be represented by a native Typst radial fill and are omitted.",
+                );
+            }
+            if theme::gradient_center(child(path, "fillToRect"))
+                .iter()
+                .any(|v| !(0.0..=1.0).contains(v))
+            {
+                self.issue("unsupported_pptx_gradient", "A path-gradient focus outside the frame is unsupported by native Typst gradients; the fill is omitted without moving its focus.");
+            }
+        }
+    }
+    fn style_brush(&mut self, reference: Node<'_, '_>) -> Option<Brush> {
+        let (xml, color) = self.theme.style_fill(reference)?;
+        let doc = parse(&xml).ok()?;
+        let entry = doc.root_element().children().find(|n| n.is_element())?;
+        self.check_gradient(entry);
+        self.theme.brush(entry, color)
+    }
+    fn check_effects(&mut self, layers: &[Node<'_, '_>]) {
+        let properties: Vec<_> = layers
+            .iter()
+            .filter_map(|n| child(*n, "spPr").or_else(|| child(*n, "grpSpPr")))
+            .collect();
+        // An explicit empty effect list clears inherited/theme effects.
+        let effects = properties
+            .iter()
+            .rev()
+            .find_map(|p| child(*p, "effectLst").or_else(|| child(*p, "effectDag")));
+        let has_effects = effects.map_or_else(
+            || {
+                layers
+                    .iter()
+                    .rev()
+                    .find_map(|n| child(*n, "style").and_then(|s| child(s, "effectRef")))
+                    .is_some_and(|reference| self.theme.style_has_effects(reference))
+            },
+            |effects| effects.children().any(|n| n.is_element()),
+        );
+        if has_effects
+            || properties
+                .iter()
+                .any(|p| child(*p, "scene3d").is_some() || child(*p, "sp3d").is_some())
+        {
+            self.issue("pptx_effects", "Shadows, glow, and 3D effects are not imported into Typst; underlying content is retained without those effects.");
+        }
     }
     fn hyperlink(&mut self, node: Node<'_, '_>) -> Option<LinkTarget> {
         if let Some(id) = rel_id(node, "id").filter(|id| !id.is_empty()) {
@@ -190,27 +253,38 @@ impl Context<'_> {
         }
         slide.map(LinkTarget::Slide)
     }
-    fn image(&self, blip: Node<'_, '_>) -> Result<(String, Vec<u8>, Option<String>)> {
+    fn image(&mut self, blip: Node<'_, '_>) -> Result<(String, Vec<u8>, Option<String>)> {
+        let part = self
+            .parts
+            .iter()
+            .find(|(xml, _)| std::ptr::eq(*xml, blip.document().input_text()))
+            .map_or(self.part.as_str(), |(_, path)| *path);
+        let inherited;
+        let rels = if part == self.part {
+            &self.rels
+        } else {
+            inherited = self.package.relationships(part)?;
+            &inherited
+        };
         let load = |node: Node<'_, '_>| -> Result<(String, Vec<u8>)> {
             let id = rel_id(node, "embed")
                 .or_else(|| rel_id(node, "link"))
                 .context("picture has no image relationship")?;
-            let rel = self.rels.get(id).context("image relationship is missing")?;
+            let rel = rels.get(id).context("image relationship is missing")?;
             ensure!(!rel.external, "linked external pictures are not downloaded");
             let data = self.package.data(&rel.target)?.to_vec();
-            let ext = rel
+            let mut ext = rel
                 .target
                 .rsplit('.')
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            ensure!(
-                matches!(
-                    ext.as_str(),
-                    "png" | "jpg" | "jpeg" | "svg" | "gif" | "webp"
-                ),
-                "unsupported picture format: {ext}"
-            );
+            // Office accepts mislabeled media parts (e.g. JPEG bytes in .png).
+            // Typst selects its decoder by suffix, so preserve the bytes but
+            // name the extracted asset after its actual encoding.
+            if let Ok(format) = image::guess_format(&data) {
+                ext = format.extensions_str()[0].into();
+            }
             Ok((ext, data))
         };
         let svg = descendant(blip, "svgBlip")
@@ -218,12 +292,31 @@ impl Context<'_> {
             .transpose()?
             .map(|(_, bytes)| String::from_utf8(bytes))
             .transpose()?;
-        let (ext, data) = load(blip)?;
-        let svg = if ext == "svg" {
+        let (mut ext, mut data) = load(blip)?;
+        let svg = if let Some(svg) = svg {
+            Some(svg)
+        } else if matches!(ext.as_str(), "emf" | "wmf") {
+            let (svg, warnings) = metafile::convert(&data)?;
+            for warning in warnings {
+                self.issue("unsupported_pptx_metafile", warning);
+            }
+            Some(svg)
+        } else if matches!(ext.as_str(), "tif" | "tiff") {
+            let decoded = image::load_from_memory_with_format(&data, image::ImageFormat::Tiff)?;
+            let mut output = std::io::Cursor::new(Vec::new());
+            decoded.write_to(&mut output, image::ImageFormat::Png)?;
+            ext = "png".into();
+            data = output.into_inner();
+            None
+        } else if ext == "svg" {
             Some(String::from_utf8(data.clone())?)
         } else {
             svg
         };
+        ensure!(
+            svg.is_some() || matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"),
+            "unsupported picture format: {ext}"
+        );
         Ok((ext, data, svg))
     }
 }
@@ -233,6 +326,7 @@ fn read_slide(
     package: &Package,
     path: &str,
     page: usize,
+    slide_number: i64,
     size: (f64, f64),
     indices: &BTreeMap<String, usize>,
     default_theme: &Theme,
@@ -276,7 +370,16 @@ fn read_slide(
         theme,
         indices,
         table_styles,
+        parts: [
+            Some((slide_xml.as_str(), path)),
+            layout_xml.as_deref().zip(layout_path.as_deref()),
+            master_xml.as_deref().zip(master_path.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         page,
+        slide_number,
         part: path.into(),
         source: path.into(),
         targets: BTreeMap::new(),
@@ -295,9 +398,25 @@ fn read_slide(
     };
     for part in [Some(root), layout, master].into_iter().flatten() {
         if let Some(background) = child(part, "cSld").and_then(|n| child(n, "bg")) {
+            if let Some(fill) = child(background, "bgPr").and_then(|n| child(n, "blipFill")) {
+                let bounds = Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: size.0,
+                    height: size.1,
+                };
+                match picture(&mut ctx, background, fill, None, bounds) {
+                    Ok(image) => slide.elements.push(image),
+                    Err(error) => ctx.issue("unsupported_pptx_background", error.to_string()),
+                }
+                break;
+            }
+            if let Some(properties) = child(background, "bgPr") {
+                ctx.check_gradient(properties);
+            }
             let brush = child(background, "bgPr")
                 .and_then(|n| ctx.theme.brush(n, None))
-                .or_else(|| child(background, "bgRef").and_then(|n| ctx.theme.style_brush(n)));
+                .or_else(|| child(background, "bgRef").and_then(|n| ctx.style_brush(n)));
             match brush {
                 Some(Brush::Solid { color }) => slide.background = Some(color),
                 Some(brush) => slide.elements.push(Element::Shape(VectorShape {
@@ -473,32 +592,10 @@ fn read_elements<'a>(
         if properties.is_some_and(|n| boolean(n, "hidden", false)) {
             continue;
         }
-        let placeholder = descendant(node, "ph");
-        if templates && placeholder.is_some() {
+        if templates && inheritance::placeholder(node).is_some() {
             continue;
         }
-        let mut layers = Vec::new();
-        if let Some(ph) = placeholder {
-            for ancestor in ancestors {
-                let candidate = ancestor
-                    .children()
-                    .filter(|n| n.is_element() && n.tag_name().name() == "sp")
-                    .find(|n| {
-                        descendant(*n, "ph").is_some_and(|other| {
-                            if let Some(index) = ph.attribute("idx") {
-                                other.attribute("idx").unwrap_or("0") == index
-                            } else {
-                                other.attribute("type").unwrap_or("body")
-                                    == ph.attribute("type").unwrap_or("body")
-                            }
-                        })
-                    });
-                if let Some(candidate) = candidate {
-                    layers.push(candidate);
-                }
-            }
-        }
-        layers.push(node);
+        let layers = inheritance::layers(node, ancestors);
         let result = read_element(ctx, node, &layers, text_roots, depth);
         match result {
             Ok(mut elements) => {
@@ -536,18 +633,42 @@ fn read_element<'a>(
     depth: usize,
 ) -> Result<Vec<Element>> {
     let name = node.tag_name().name();
+    ctx.check_effects(layers);
     if name == "grpSp" {
+        if !node.children().any(|n| {
+            matches!(
+                n.tag_name().name(),
+                "sp" | "pic" | "grpSp" | "cxnSp" | "graphicFrame" | "AlternateContent"
+            )
+        }) {
+            return Ok(Vec::new());
+        }
         let props = child(node, "grpSpPr").context("group has no properties")?;
         let transform = child(props, "xfrm").context("group has no transform")?;
-        let bounds = geometry::bounds(transform)?;
+        let mut bounds = geometry::bounds(transform)?;
         let off = child(transform, "chOff").context("group has no child offset")?;
         let ext = child(transform, "chExt").context("group has no child extent")?;
-        let content_bounds = Rect {
+        let mut content_bounds = Rect {
             x: number(off, "x", 0.) / 12700.,
             y: number(off, "y", 0.) / 12700.,
             width: number(ext, "cx", 0.) / 12700.,
             height: number(ext, "cy", 0.) / 12700.,
         };
+        // A group containing only horizontal/vertical lines has a valid
+        // zero extent in that axis. Give its container a tiny coordinate
+        // range without moving the children or the rotation center.
+        if content_bounds.width == 0. && bounds.width == 0. {
+            content_bounds.x -= 0.005;
+            bounds.x -= 0.005;
+            content_bounds.width = 0.01;
+            bounds.width = 0.01;
+        }
+        if content_bounds.height == 0. && bounds.height == 0. {
+            content_bounds.y -= 0.005;
+            bounds.y -= 0.005;
+            content_bounds.height = 0.01;
+            bounds.height = 0.01;
+        }
         ensure!(
             content_bounds.width > 0. && content_bounds.height > 0.,
             "group child extent must be positive"
@@ -558,7 +679,7 @@ fn read_element<'a>(
         let result = read_elements(ctx, node, &[], text_roots, false, depth + 1, &mut elements);
         ctx.record_targets = record_targets;
         result?;
-        return Ok(vec![Element::Group(ObjectGroup {
+        return Ok(vec![Element::Group(transforms::group(ObjectGroup {
             bounds,
             content_bounds,
             rotation: number(transform, "rot", 0.) / 60_000.,
@@ -567,7 +688,7 @@ fn read_element<'a>(
             flip_x: boolean(transform, "flipH", false),
             flip_y: boolean(transform, "flipV", false),
             elements,
-        })]);
+        }))]);
     }
     ensure!(
         matches!(name, "sp" | "cxnSp" | "pic" | "graphicFrame"),
@@ -587,77 +708,70 @@ fn read_element<'a>(
         "sp" | "cxnSp" => {
             let props: Vec<_> = layers.iter().filter_map(|n| child(*n, "spPr")).collect();
             let style = layers.iter().rev().find_map(|n| child(*n, "style"));
-            let fill_node = props.iter().rev().find(|n| {
-                n.children().any(|c| {
-                    matches!(
-                        c.tag_name().name(),
-                        "solidFill" | "gradFill" | "noFill" | "blipFill" | "pattFill" | "grpFill"
-                    )
-                })
-            });
+            let declared_fill = props.iter().rev().find_map(|n| inheritance::fill(*n));
+            let fill_node = match declared_fill {
+                Some(n) if n.tag_name().name() == "grpFill" => inheritance::group_fill(n)?,
+                other => other,
+            };
             let fill = if let Some(p) = fill_node {
-                ctx.theme.brush(*p, None)
-            } else {
+                ctx.check_gradient(p);
+                ctx.theme.brush(p, None)
+            } else if declared_fill.is_none() {
                 style
                     .and_then(|n| child(n, "fillRef"))
-                    .and_then(|n| ctx.theme.style_brush(n))
-            };
-            if let Some(p) = fill_node
-                && p.children()
-                    .any(|n| matches!(n.tag_name().name(), "blipFill" | "pattFill" | "grpFill"))
-            {
-                bail!("unsupported shape fill (picture, pattern, or group fill)");
-            }
-            let line = props.iter().rev().find_map(|n| child(*n, "ln"));
-            let stroke = if let Some(line) = line {
-                ctx.theme.stroke(line, None)
+                    .and_then(|n| ctx.style_brush(n))
             } else {
-                style
-                    .and_then(|n| child(n, "lnRef"))
-                    .and_then(|n| ctx.theme.style_stroke(n))
+                None
             };
-            if let Some(line) = line
-                && ["headEnd", "tailEnd"].iter().any(|name| {
-                    child(line, name)
-                        .is_some_and(|n| n.attribute("type").is_some_and(|v| v != "none"))
-                })
-            {
-                ctx.issue(
-                    "pptx_line_ends",
-                    "Arrowhead decorations are not yet imported; the connector path is retained.",
-                );
+            ensure!(
+                fill_node.is_none_or(|n| n.tag_name().name() != "pattFill"),
+                "pattern shape fills are unsupported"
+            );
+            let line_reference = style.and_then(|n| child(n, "lnRef"));
+            let line_color = line_reference.and_then(|n| ctx.theme.color(n, None));
+            let mut stroke = line_reference.and_then(|n| ctx.theme.style_stroke(n));
+            for line in props.iter().filter_map(|p| child(*p, "ln")) {
+                ctx.check_gradient(line);
+                stroke = ctx.theme.stroke_over(line, line_color, stroke);
+            }
+            let mut ends = style
+                .and_then(|n| child(n, "lnRef"))
+                .map(|n| ctx.theme.style_line_ends(n))
+                .unwrap_or_default();
+            for line in props.iter().filter_map(|p| child(*p, "ln")) {
+                ends.overlay(line);
             }
             let geom = props
                 .iter()
                 .rev()
                 .find_map(|p| child(*p, "custGeom").or_else(|| child(*p, "prstGeom")));
-            let mut elements = if fill.is_some() || stroke.is_some() {
-                geometry::shapes(geom, bounds, fill, stroke)?
-            } else {
-                Vec::new()
-            };
+            let mut elements = Vec::new();
+            if let Some(image_fill) = fill_node.filter(|n| n.tag_name().name() == "blipFill") {
+                elements.push(picture(ctx, node, image_fill, geom, bounds)?);
+            }
+            if fill.is_some() || stroke.is_some() {
+                elements.extend(geometry::shapes(geom, bounds, fill, stroke)?);
+                ends.apply(&mut elements)?;
+            }
             if child(node, "txBody").is_some() {
                 elements.push(Element::Text(text::block(ctx, layers, text_roots, bounds)?));
             }
-            if props.iter().any(|p| {
-                child(*p, "effectLst").is_some_and(|e| e.children().any(|n| n.is_element()))
-                    || child(*p, "scene3d").is_some()
-                    || child(*p, "sp3d").is_some()
-            }) {
-                ctx.issue(
-                    "pptx_effects",
-                    "Shape shadows, glow, and 3D effects are not imported.",
-                );
-            }
             elements
         }
-        "pic" => vec![picture(ctx, node, bounds)?],
+        "pic" => {
+            let fill = child(node, "blipFill").context("picture has no image fill")?;
+            let geom = child(node, "spPr")
+                .and_then(|n| child(n, "custGeom").or_else(|| child(n, "prstGeom")));
+            vec![picture(ctx, node, fill, geom, bounds)?]
+        }
         "graphicFrame" => {
             let data = child(node, "graphic")
                 .and_then(|n| child(n, "graphicData"))
                 .context("graphic frame has no data")?;
             if let Some(table) = child(data, "tbl") {
                 vec![Element::Table(table::read(ctx, table, bounds)?)]
+            } else if let Some(chart) = child(data, "chart") {
+                chart::read(ctx, chart, bounds)?
             } else {
                 bail!(
                     "unsupported graphic frame: {}",
@@ -671,28 +785,61 @@ fn read_element<'a>(
     let flip_x = boolean(transform, "flipH", false);
     let flip_y = boolean(transform, "flipV", false);
     if rotation.abs() > 0.00001 || flip_x || flip_y {
-        elements = vec![Element::Group(ObjectGroup {
-            bounds,
-            content_bounds: bounds,
+        // A horizontal/vertical connector legitimately has one zero extent.
+        // Give only its transform container a nonzero coordinate space,
+        // keeping the rotation center and the child path exactly in place.
+        let mut container = bounds;
+        if container.width == 0. {
+            container.x -= 0.005;
+            container.width = 0.01;
+        }
+        if container.height == 0. {
+            container.y -= 0.005;
+            container.height = 0.01;
+        }
+        elements = vec![Element::Group(transforms::group(ObjectGroup {
+            bounds: container,
+            content_bounds: container,
             rotation,
             opacity: 1.,
             effect: None,
             flip_x,
             flip_y,
             elements,
-        })];
+        }))];
     }
     Ok(elements)
 }
 
-fn picture(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> Result<Element> {
-    let fill = child(node, "blipFill").context("picture has no image fill")?;
+fn picture(
+    ctx: &mut Context<'_>,
+    node: Node<'_, '_>,
+    fill: Node<'_, '_>,
+    geometry: Option<Node<'_, '_>>,
+    bounds: Rect,
+) -> Result<Element> {
     ensure!(
         child(fill, "tile").is_none(),
         "tiled pictures are unsupported"
     );
+    let offsets = |n| {
+        [
+            percent(n, "l", 0.),
+            percent(n, "t", 0.),
+            percent(n, "r", 0.),
+            percent(n, "b", 0.),
+        ]
+    };
+    let [fl, ft, fr, fb] = child(fill, "stretch")
+        .and_then(|n| child(n, "fillRect"))
+        .map_or([0.; 4], offsets);
+    ensure!(
+        1. - fl - fr > 0. && 1. - ft - fb > 0.,
+        "picture fill rectangle has no visible area"
+    );
     let blip = child(fill, "blip").context("picture has no image reference")?;
-    let (extension, bytes, svg) = ctx.image(blip)?;
+    let (mut extension, mut bytes, svg) = ctx.image(blip)?;
+    picture_effects::apply(ctx, blip, &mut extension, &mut bytes, svg.as_deref())?;
     let crop = child(fill, "srcRect");
     let [l, t, r, b] = crop.map_or([0.; 4], |n| {
         [
@@ -706,50 +853,93 @@ fn picture(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> Result<El
         1. - l - r > 0. && 1. - t - b > 0.,
         "picture crop has no visible area"
     );
-    let width = bounds.width / (1. - l - r);
-    let height = bounds.height / (1. - t - b);
+    let width = bounds.width * (1. - fl - fr) / (1. - l - r);
+    let height = bounds.height * (1. - ft - fb) / (1. - t - b);
     let full = Rect {
-        x: bounds.x - l * width,
-        y: bounds.y - t * height,
+        x: bounds.x + fl * bounds.width - l * width,
+        y: bounds.y + ft * bounds.height - t * height,
         width,
         height,
     };
-    let clip = if crop.is_some() {
-        let mut p = geometry::rect_commands(bounds.width, bounds.height);
-        for c in &mut p {
-            match c {
-                PathCommand::Move(p) | PathCommand::Line(p) => {
-                    p[0] += l * width;
-                    p[1] += t * height;
-                }
-                _ => {}
+    let shapes = geometry::shapes(
+        geometry,
+        bounds,
+        Some(Brush::Solid {
+            color: [0, 0, 0, 255],
+        }),
+        None,
+    )?;
+    let mut mask: Vec<_> = shapes
+        .into_iter()
+        .filter_map(|s| match s {
+            Element::Shape(s) if s.fill.is_some() => Some(s.commands),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let rectangular = rectangle_path(&mask, bounds.width, bounds.height);
+    // Source cropping is stretched into fillRect, so neither the cropped
+    // source pixels nor the picture geometry may paint into its margins.
+    if [fl, ft, fr, fb].iter().any(|v| *v > 0.) {
+        let (left, top) = (fl.max(0.) * bounds.width, ft.max(0.) * bounds.height);
+        let (right, bottom) = (
+            (1. - fr.max(0.)) * bounds.width,
+            (1. - fb.max(0.)) * bounds.height,
+        );
+        if rectangular {
+            mask = vec![
+                PathCommand::Move([left, top]),
+                PathCommand::Line([right, top]),
+                PathCommand::Line([right, bottom]),
+                PathCommand::Line([left, bottom]),
+                PathCommand::Close,
+            ];
+        } else {
+            use crate::geometry::paths;
+            let path = paths::shape_path(&VectorShape {
+                bounds,
+                commands: mask,
+                fill: None,
+                stroke: None,
+            })
+            .context("empty picture mask")?;
+            let crop = vec![vec![
+                [left, top],
+                [right, top],
+                [right, bottom],
+                [left, bottom],
+            ]];
+            let clipped = paths::intersect(&paths::contours(&path), &crop);
+            mask = paths::clip_commands(
+                &clipped,
+                Rect {
+                    x: 0.,
+                    y: 0.,
+                    ..bounds
+                },
+            )
+            .unwrap_or_default();
+        }
+    }
+    let clip = if crop.is_some() || [fl, ft, fr, fb].iter().any(|v| *v != 0.) || !rectangular {
+        let offset = |p: &mut [f64; 2]| {
+            p[0] += bounds.x - full.x;
+            p[1] += bounds.y - full.y;
+        };
+        for command in &mut mask {
+            match command {
+                PathCommand::Move(p) | PathCommand::Line(p) => offset(p),
+                PathCommand::Cubic(points) => points.iter_mut().for_each(offset),
+                PathCommand::Close => {}
             }
         }
-        Some(p)
+        Some(mask)
     } else {
         None
     };
-    let geom = child(node, "spPr").and_then(|n| child(n, "prstGeom"));
-    let custom = child(node, "spPr").and_then(|n| child(n, "custGeom"));
-    let rectangular = if let Some(custom) = custom {
-        let shapes = geometry::shapes(Some(custom), bounds, None, None)?;
-        matches!(shapes.as_slice(), [Element::Shape(shape)] if rectangle_path(&shape.commands, bounds.width, bounds.height))
-    } else {
-        geom.is_none_or(|g| g.attribute("prst") == Some("rect"))
-    };
-    ensure!(rectangular, "nonrectangular picture masks are unsupported");
     let alt = descendant(node, "cNvPr")
         .and_then(|n| n.attribute("descr"))
         .map(str::to_owned);
-    if blip
-        .children()
-        .any(|n| n.is_element() && n.tag_name().name() != "extLst")
-    {
-        ctx.issue(
-            "pptx_picture_effects",
-            "Picture color/opacity effects are not imported.",
-        );
-    }
     Ok(Element::Picture {
         bounds: full,
         clip,

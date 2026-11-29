@@ -5,7 +5,7 @@ use roxmltree::Node;
 
 pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> Result<Table> {
     let grid = child(node, "tblGrid").context("table has no column grid")?;
-    let mut columns: Vec<_> = children(grid, "gridCol")
+    let columns: Vec<_> = children(grid, "gridCol")
         .map(|n| number(n, "w", 0.) / 12700.)
         .collect();
     let rows: Vec<_> = children(node, "tr").collect();
@@ -13,19 +13,21 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
         !columns.is_empty() && !rows.is_empty() && columns.len() * rows.len() <= 100_000,
         "invalid or excessive table dimensions"
     );
-    let mut heights: Vec<_> = rows.iter().map(|n| number(*n, "h", 0.) / 12700.).collect();
+    let heights: Vec<_> = rows.iter().map(|n| number(*n, "h", 0.) / 12700.).collect();
     ensure!(
         columns.iter().chain(&heights).all(|v| *v > 0.),
         "table tracks must be positive"
     );
     let width: f64 = columns.iter().sum();
     let height: f64 = heights.iter().sum();
-    for v in &mut columns {
-        *v *= bounds.width / width;
-    }
-    for v in &mut heights {
-        *v *= bounds.height / height;
-    }
+    // Grid tracks carry the actual table dimensions. Some exporters leave
+    // stale graphic-frame extents; scaling the tracks to those extents can
+    // shrink an entire slide-sized table into a small corner.
+    let bounds = Rect {
+        width,
+        height,
+        ..bounds
+    };
     let mut table = Table {
         source_id: ctx.source.clone(),
         bounds,
@@ -151,9 +153,10 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 }
                 if let Some(style) = child(layer, "tcStyle") {
                     if let Some(f) = child(style, "fill") {
+                        ctx.check_gradient(f);
                         fill = ctx.theme.brush(f, None);
                     } else if let Some(f) = child(style, "fillRef") {
-                        fill = ctx.theme.style_brush(f);
+                        fill = ctx.style_brush(f);
                     }
                     if let Some(bdr) = child(style, "tcBdr") {
                         for (i, name) in ["top", "right", "bottom", "left"].iter().enumerate() {
@@ -167,10 +170,12 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
             let properties = child(*cell, "tcPr");
             let mut inset = [3.6, 7.2, 3.6, 7.2];
             let mut vertical_alignment = "t".to_string();
+            let mut vertical = None;
             if let Some(p) = properties {
                 if p.children()
                     .any(|n| matches!(n.tag_name().name(), "solidFill" | "gradFill" | "noFill"))
                 {
+                    ctx.check_gradient(p);
                     fill = ctx.theme.brush(p, None);
                 }
                 if p.children()
@@ -191,11 +196,13 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                         borders[i] = Some(ctx.theme.stroke(n, None));
                     }
                 }
-                if p.attribute("vert").is_some_and(|v| v != "horz") {
-                    ctx.issue(
+                match p.attribute("vert") {
+                    Some("vert" | "vert270") => vertical = p.attribute("vert").map(str::to_owned),
+                    None | Some("horz") => {}
+                    Some(value) => ctx.issue(
                         "unsupported_pptx_table",
-                        "Vertical table-cell text is unsupported.",
-                    );
+                        format!("Unsupported table-cell text orientation: {value}"),
+                    ),
                 }
             }
             for col in c..c + cs {
@@ -232,7 +239,23 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 .map(|b| text::paragraphs(ctx, b, &[], Some(base)))
                 .transpose()?
                 .unwrap_or_default();
+            // DrawingML tr@h is a minimum. Even an empty paragraph occupies
+            // one font line in Office (Typst's empty text has zero height).
+            if rs == 1
+                && paragraphs
+                    .iter()
+                    .all(|p| p.runs.iter().all(|r| r.text.is_empty() && r.math.is_none()))
+            {
+                let minimum = inset[0]
+                    + inset[2]
+                    + paragraphs
+                        .iter()
+                        .map(|p| p.line_spacing + p.space_before + p.space_after)
+                        .sum::<f64>();
+                table.row_heights[r] = table.row_heights[r].max(minimum);
+            }
             table.cells.push(TableCell {
+                vertical,
                 wrap,
                 row: r,
                 column: c,
@@ -246,6 +269,7 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
             });
         }
     }
+    table.bounds.height = table.row_heights.iter().sum();
     Ok(table)
 }
 fn border(ctx: &Context<'_>, node: Node<'_, '_>) -> Option<Stroke> {

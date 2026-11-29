@@ -21,6 +21,7 @@ macro_rules! character_properties {
             // Use a positive threshold to enable the source's kerning setting.
             kerning: Some(if s.kerning { 1 } else { 0 }),
             bold: Some(s.bold.into()),
+            capital: s.capitalization.as_deref().map(enumeration),
             italic: Some(s.italic.into()),
             underline: Some(enumeration(if s.underline { "sng" } else { "none" })),
             strike: Some(enumeration(if s.strike { "sngStrike" } else { "noStrike" })),
@@ -32,6 +33,13 @@ macro_rules! character_properties {
                 None => a::$choice::SolidFill(Box::new(solid(s.color))),
                 Some(Brush::Solid { color }) => a::$choice::SolidFill(Box::new(solid(*color))),
                 Some(b) => a::$choice::GradientFill(Box::new(gradient(b))),
+            }),
+            highlight: s.highlight.map(|c| {
+                Box::new(a::Highlight {
+                    highlight_choice: Some(a::HighlightChoice::RgbColorModelHex(Box::new(color(
+                        c,
+                    )))),
+                })
             }),
             outline: s.outline.as_ref().map(|s| Box::new(outline(Some(s)))),
             latin_font: Some(a::LatinFont {
@@ -695,14 +703,48 @@ pub(super) fn paragraphs(
     vec![out]
 }
 pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) -> p::Shape {
+    // Office underlines run hyperlinks even with u="none". An outline entry
+    // has one destination for its whole editable box, so attach its hyperlink
+    // to the shape and retain the source's text decoration.
+    let target = (block.role == "outline")
+        .then(|| {
+            block
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .find_map(|r| r.hyperlink.as_ref())
+        })
+        .flatten()
+        .filter(|target| {
+            block
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .all(|r| r.hyperlink.as_ref() == Some(*target))
+        })
+        .cloned();
+    let mut linked_block;
+    let block = if target.is_some() {
+        linked_block = block.clone();
+        for run in linked_block.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+            run.hyperlink = None;
+        }
+        &linked_block
+    } else {
+        block
+    };
     let bounds = block.clip.unwrap_or(block.bounds);
+    let mut non_visual = shape_properties(
+        id,
+        format!("{} {id}", block.role),
+        Some(block.source_id.clone()),
+        true,
+    );
+    non_visual.non_visual_drawing_properties.hyperlink_on_click = target
+        .as_ref()
+        .map(|target| Box::new(rels.hyperlink(target)));
     p::Shape {
-        non_visual_shape_properties: Box::new(shape_properties(
-            id,
-            format!("{} {id}", block.role),
-            Some(block.source_id.clone()),
-            true,
-        )),
+        non_visual_shape_properties: Box::new(non_visual),
         shape_properties: Box::new(p::ShapeProperties {
             transform2_d: Some(Box::new(transform(bounds))),
             shape_properties_choice1: Some(rectangle_geometry()),
@@ -712,6 +754,8 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
         }),
         text_body: Some(Box::new(p::TextBody {
             body_properties: Box::new(a::BodyProperties {
+                rotation: (block.text_rotation != 0.)
+                    .then(|| (block.text_rotation * 60_000.).round() as i32),
                 // A group flip alone does not mirror PowerPoint text glyphs.
                 scene3_d_type: block.mirror_x.then(|| {
                     Box::new(a::Scene3DType {
@@ -729,6 +773,14 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
                             direction: enumeration("t"),
                             ..Default::default()
                         }),
+                        ..Default::default()
+                    })
+                }),
+                column_count: (block.columns > 1).then_some(block.columns as i32),
+                column_spacing: (block.columns > 1).then(|| coordinate32(block.column_spacing)),
+                preset_text_warp: block.fit_to_frame.then(|| {
+                    Box::new(a::PresetTextWarp {
+                        preset: enumeration("textPlain"),
                         ..Default::default()
                     })
                 }),
@@ -769,7 +821,7 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
                     // Tight list boxes need the same advance rounding as cells
                     // so Office does not introduce an extra soft line break.
                     let fitted;
-                    let p = if block.wrap && block.role == "list" {
+                    let p = if block.wrap && matches!(block.role.as_str(), "list" | "outline") {
                         fitted = adapt_advances(p, Some(block.bounds.width));
                         &fitted
                     } else {

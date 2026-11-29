@@ -5,6 +5,8 @@ use roxmltree::Node;
 
 pub(super) fn base_style(ctx: &Context<'_>) -> TextStyle {
     TextStyle {
+        capitalization: None,
+        highlight: None,
         rtl: false,
         font: ctx.theme.minor.clone(),
         pitch_family: 0,
@@ -31,11 +33,19 @@ pub(super) fn block<'a>(
 ) -> Result<TextBlock> {
     let shape = *layers.last().unwrap();
     let body = child(shape, "txBody").unwrap();
+    let default_role = if layers
+        .iter()
+        .any(|n| super::inheritance::placeholder(*n).is_some())
+    {
+        "obj"
+    } else {
+        "other"
+    };
     let role = layers
         .iter()
         .rev()
         .find_map(|n| descendant(*n, "ph").and_then(|n| n.attribute("type")))
-        .unwrap_or("body");
+        .unwrap_or(default_role);
     let mut styles = Vec::new();
     for root in roots {
         if root.tag_name().name() == "txStyles" {
@@ -56,6 +66,11 @@ pub(super) fn block<'a>(
     let mut anchor = None;
     let mut vertical = None;
     let mut scale = None;
+    let mut line_space_reduction = 0.;
+    let mut columns = 1;
+    let mut column_spacing = 0.;
+    let mut fit_to_frame = false;
+    let mut text_rotation = 0.;
     let mut base = base_style(ctx);
     for layer in layers {
         if let Some(style) = child(*layer, "style").and_then(|n| child(n, "fontRef")) {
@@ -84,27 +99,34 @@ pub(super) fn block<'a>(
                 if let Some(v) = p.attribute("anchor") {
                     anchor = Some(v.into());
                 }
-                if let Some(v) = p.attribute("vert").filter(|v| *v != "horz") {
-                    vertical = Some(v.into());
+                if let Some(v) = p.attribute("vert") {
+                    vertical = (v != "horz").then(|| v.into());
                 }
                 if let Some(fit) = child(p, "normAutofit") {
                     scale = Some(percent(fit, "fontScale", 1.).clamp(0.01, 10.));
-                }
-                if number(p, "numCol", 1.) > 1. {
-                    ctx.issue(
-                        "unsupported_pptx_text",
-                        "Text frames with multiple columns are unsupported.",
-                    );
-                }
-                if number(p, "rot", 0.).abs() > 0. {
-                    ctx.issue(
-                        "unsupported_pptx_text",
-                        "Independent text-body rotation is unsupported.",
-                    );
-                }
-                if child(p, "prstTxWarp")
-                    .is_some_and(|n| n.attribute("prst") != Some("textNoShape"))
+                    line_space_reduction = percent(fit, "lnSpcReduction", 0.).clamp(0., 1.);
+                } else if child(p, "noAutofit")
+                    .or_else(|| child(p, "spAutoFit"))
+                    .is_some()
                 {
+                    scale = None;
+                    line_space_reduction = 0.;
+                }
+                if p.attribute("numCol").is_some() {
+                    columns = number(p, "numCol", 1.).clamp(1., 16.) as u32;
+                }
+                if p.attribute("spcCol").is_some() {
+                    column_spacing = (number(p, "spcCol", 0.) / 12700.).max(0.);
+                }
+                if let Some(warp) = child(p, "prstTxWarp") {
+                    fit_to_frame = warp.attribute("prst") == Some("textPlain");
+                }
+                if p.attribute("rot").is_some() {
+                    text_rotation = number(p, "rot", 0.) / 60_000.;
+                }
+                if child(p, "prstTxWarp").is_some_and(|n| {
+                    !matches!(n.attribute("prst"), Some("textNoShape" | "textPlain"))
+                }) {
                     ctx.issue(
                         "unsupported_pptx_text",
                         "Warped WordArt text is unsupported.",
@@ -119,7 +141,9 @@ pub(super) fn block<'a>(
             .is_none_or(|v| matches!(v, "horz" | "vert" | "vert270")),
         "unsupported vertical text orientation"
     );
-    let paragraphs = paragraphs(ctx, body, &styles, Some(base))?;
+    let paragraphs =
+        paragraphs_with_reduction(ctx, body, &styles, Some(base), line_space_reduction)?;
+    let placeholder = (role != "other").then(|| role.to_owned());
     let role = if paragraphs.iter().any(|p| p.bullet.is_some()) {
         "list"
     } else if matches!(role, "title" | "ctrTitle") {
@@ -128,6 +152,11 @@ pub(super) fn block<'a>(
         "text"
     };
     Ok(TextBlock {
+        placeholder,
+        text_rotation,
+        columns,
+        column_spacing,
+        fit_to_frame,
         inset,
         vertical_alignment: anchor,
         mirror_x: false,
@@ -147,6 +176,16 @@ pub(super) fn paragraphs<'a>(
     body: Node<'a, 'a>,
     defaults: &[Node<'a, 'a>],
     base: Option<TextStyle>,
+) -> Result<Vec<Paragraph>> {
+    paragraphs_with_reduction(ctx, body, defaults, base, 0.)
+}
+
+fn paragraphs_with_reduction<'a>(
+    ctx: &mut Context<'_>,
+    body: Node<'a, 'a>,
+    defaults: &[Node<'a, 'a>],
+    base: Option<TextStyle>,
+    line_space_reduction: f64,
 ) -> Result<Vec<Paragraph>> {
     let mut out = Vec::new();
     for p in children(body, "p") {
@@ -203,6 +242,7 @@ pub(super) fn paragraphs<'a>(
             tab_stops: Vec::new(),
             break_latin: false,
         };
+        let mut percentage_spacing = true;
         for prop in &props {
             if let Some(v) = prop.attribute("algn") {
                 paragraph.alignment = v.into();
@@ -230,8 +270,14 @@ pub(super) fn paragraphs<'a>(
                 if let Some(n) = child(*prop, key) {
                     if let Some(n) = child(n, "spcPts") {
                         *slot = number(n, "val", 0.) / 100.;
+                        if key == "lnSpc" {
+                            percentage_spacing = false;
+                        }
                     } else if let Some(n) = child(n, "spcPct") {
                         *slot = percent(n, "val", 1.) * baseline;
+                        if key == "lnSpc" {
+                            percentage_spacing = true;
+                        }
                     }
                 }
             }
@@ -247,7 +293,19 @@ pub(super) fn paragraphs<'a>(
                 }
             }
         }
-        paragraph.bullet = bullet(ctx, &props, &style)?;
+        // DrawingML subtracts percentage points from percentage line spacing;
+        // fixed point spacing and paragraph before/after spacing are unaffected.
+        if percentage_spacing {
+            paragraph.line_spacing =
+                (paragraph.line_spacing - line_space_reduction * size * 1.2).max(0.);
+        }
+        if paragraph
+            .runs
+            .iter()
+            .any(|r| !r.text.is_empty() || r.math.is_some())
+        {
+            paragraph.bullet = bullet(ctx, &props, &style)?;
+        }
         if paragraph.rtl {
             std::mem::swap(&mut paragraph.margin_left, &mut paragraph.margin_right);
         }
@@ -282,7 +340,12 @@ fn inline(
             if let Some(p) = properties {
                 apply_style(ctx, &mut style, p);
             }
-            let text = children(node, "t").filter_map(|t| t.text()).collect();
+            let text =
+                if node.tag_name().name() == "fld" && node.attribute("type") == Some("slidenum") {
+                    ctx.slide_number.to_string()
+                } else {
+                    children(node, "t").filter_map(|t| t.text()).collect()
+                };
             let mut r = run(text, style);
             r.hyperlink = properties
                 .and_then(|p| child(p, "hlinkClick"))
@@ -371,6 +434,7 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
         }
         style.pitch_family = number(font, "pitchFamily", 0.) as u8;
     }
+    ctx.check_gradient(p);
     if let Some(brush) = ctx.theme.brush(p, None) {
         if let Brush::Solid { color } = brush {
             style.color = color;
@@ -383,17 +447,35 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
         style.color = [0; 4];
         style.fill = None;
     }
+    if let Some(highlight) = child(p, "highlight") {
+        style.highlight = ctx.theme.color(highlight, None);
+    }
     if let Some(line) = child(p, "ln") {
+        ctx.check_gradient(line);
         style.outline = ctx.theme.stroke(line, None);
     }
     if let Some(rtl) = child(p, "rtl") {
         style.rtl = boolean(rtl, "val", true);
     }
-    if p.attribute("cap").is_some_and(|v| v != "none") {
-        ctx.issue(
-            "unsupported_pptx_text",
-            "Automatic capitalization/small caps are unsupported.",
-        );
+    if let Some(cap) = p.attribute("cap") {
+        style.capitalization = match cap {
+            "none" => None,
+            "all" => Some(cap.into()),
+            "small" => {
+                ctx.issue(
+                    "pptx_font_feature",
+                    "Small capitals use the font's OpenType smcp feature in Typst; fonts without that feature retain normal letterforms.",
+                );
+                Some(cap.into())
+            }
+            _ => {
+                ctx.issue(
+                    "unsupported_pptx_text",
+                    format!("Unknown capitalization: {cap}"),
+                );
+                None
+            }
+        };
     }
 }
 

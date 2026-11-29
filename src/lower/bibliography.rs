@@ -96,6 +96,11 @@ pub(super) fn bibliography(capture: &Capture, idx: usize, page: usize) -> Result
     let first = measured.first().unwrap();
     let last = measured.last().unwrap();
     Ok(TextBlock {
+        placeholder: None,
+        text_rotation: 0.,
+        columns: 1,
+        column_spacing: 0.,
+        fit_to_frame: false,
         inset: [0.; 4],
         vertical_alignment: None,
         mirror_x: false,

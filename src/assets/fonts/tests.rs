@@ -189,3 +189,30 @@ fn a_collection_face_is_extracted_as_a_complete_editable_font() {
     );
     assert_eq!(restored.info().family, font.info().family);
 }
+
+#[test]
+fn imported_eot_fonts_still_enforce_container_permissions_and_validate_data() {
+    let (font, _) = typst_kit::fonts::embedded()
+        .find(|(font, _)| font.data().as_slice().starts_with(&[0, 1, 0, 0]))
+        .unwrap();
+    let instance = font.clone().instantiate(
+        font.info().variant,
+        typst::layout::Abs::pt(12.),
+        &Default::default(),
+    );
+    let encoded = eot(&instance).unwrap();
+    let decoded = embedded_sfnt(&encoded).unwrap();
+    assert!(typst::text::Font::new(typst::foundations::Bytes::new(decoded), 0).is_some());
+    for flags in [2u16, 4, 0x200] {
+        let mut restricted = encoded.clone();
+        restricted[32..34].copy_from_slice(&flags.to_le_bytes());
+        assert!(embedded_sfnt(&restricted).is_none());
+    }
+    let mut malformed = vec![0u8; 100];
+    malformed[..4].copy_from_slice(&100u32.to_le_bytes());
+    malformed[4..8].copy_from_slice(&18u32.to_le_bytes());
+    malformed[8..12].copy_from_slice(&0x20002u32.to_le_bytes());
+    malformed[12..16].copy_from_slice(&4u32.to_le_bytes());
+    malformed[34..36].copy_from_slice(&[0x4c, 0x50]);
+    assert!(embedded_sfnt(&malformed).is_none());
+}

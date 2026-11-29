@@ -43,6 +43,9 @@ struct Args {
     /// Typst output format for PPTX input (default: touying).
     #[arg(long, value_enum)]
     typst_format: Option<typst_source::SlidePackage>,
+    /// PPTX input: reflow editable content (default), or retain fixed coordinates.
+    #[arg(long, value_enum)]
+    typst_layout: Option<typst_source::LayoutMode>,
     /// Limit raster image resolution (no upscaling) and set PNG preview/fallback DPI.
     #[arg(long, value_name = "DPI", value_parser = clap::value_parser!(u32).range(1..))]
     image_dpi: Option<u32>,
@@ -81,6 +84,10 @@ fn main() -> Result<()> {
     ensure!(
         args.typst_format.is_none(),
         "--typst-format is only available for PPTX input"
+    );
+    ensure!(
+        args.typst_layout.is_none(),
+        "--typst-layout is only available for PPTX input"
     );
     let output = args
         .output
@@ -223,15 +230,12 @@ fn import_pptx(args: Args) -> Result<()> {
             "PPTX contains unsupported objects; see --report, or explicitly omit them with --skip-unsupported; no Typst was written"
         );
     }
-    let stem = output
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("output filename must be valid UTF-8")?;
     let bundle = typst_source::write_with_options(
         &presentation,
-        &format!("{stem}.assets"),
+        "assets",
         &typst_source::Options {
             slide_package: args.typst_format.unwrap_or_default(),
+            layout: args.typst_layout.unwrap_or_default(),
         },
     )?;
     let parent = output.parent().unwrap_or(Path::new("."));
@@ -279,7 +283,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn validate_destinations(input: &Path, destinations: &[PathBuf]) -> Result<()> {
     let input = input.canonicalize()?;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::<PathBuf>::new();
     for path in destinations {
         let resolved = resolved_path(path)?;
         ensure!(
@@ -288,10 +292,17 @@ fn validate_destinations(input: &Path, destinations: &[PathBuf]) -> Result<()> {
             path.display()
         );
         ensure!(
-            seen.insert(resolved),
-            "output paths must be distinct: {}",
+            !resolved.starts_with(&input) && !resolved.is_dir(),
+            "output needs a file path with directory parents: {}",
             path.display()
         );
+        ensure!(
+            seen.iter()
+                .all(|other| !resolved.starts_with(other) && !other.starts_with(&resolved)),
+            "output paths must be distinct, non-nested files: {}",
+            path.display()
+        );
+        seen.insert(resolved);
     }
     Ok(())
 }

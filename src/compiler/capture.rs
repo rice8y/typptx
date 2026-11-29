@@ -629,6 +629,10 @@ impl Capture {
             .iter()
             .rev()
             .copied()
+            // Equation numbers are laid out as separate paragraphs inside the
+            // equation's tag. Their text is not part of its mathematical body;
+            // an inline equation within the number is found before this boundary.
+            .take_while(|&i| kind != Kind::Equation || self.nodes[i].kind != Kind::Paragraph)
             .find(|&i| self.nodes[i].kind == kind)
     }
 
