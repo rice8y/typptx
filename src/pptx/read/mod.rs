@@ -4,6 +4,7 @@ mod geometry;
 mod inheritance;
 mod line_ends;
 mod math;
+mod metafile;
 mod package;
 mod picture_effects;
 mod table;
@@ -290,9 +291,22 @@ impl Context<'_> {
             .transpose()?
             .map(|(_, bytes)| String::from_utf8(bytes))
             .transpose()?;
-        let (ext, data) = load(blip)?;
+        let (mut ext, mut data) = load(blip)?;
         let svg = if let Some(svg) = svg {
             Some(svg)
+        } else if matches!(ext.as_str(), "emf" | "wmf") {
+            let (svg, warnings) = metafile::convert(&data)?;
+            for warning in warnings {
+                self.issue("unsupported_pptx_metafile", warning);
+            }
+            Some(svg)
+        } else if matches!(ext.as_str(), "tif" | "tiff") {
+            let decoded = image::load_from_memory_with_format(&data, image::ImageFormat::Tiff)?;
+            let mut output = std::io::Cursor::new(Vec::new());
+            decoded.write_to(&mut output, image::ImageFormat::Png)?;
+            ext = "png".into();
+            data = output.into_inner();
+            None
         } else if ext == "svg" {
             Some(String::from_utf8(data.clone())?)
         } else {

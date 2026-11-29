@@ -1583,6 +1583,82 @@ fn official_presets_and_singular_line_groups_preserve_geometry() {
     compile_import(&p);
 }
 
+fn red_emf() -> Vec<u8> {
+    let mut records = Vec::new();
+    for (kind, words) in [
+        (39u32, vec![1u32, 0, 255, 0]),
+        (37, vec![1]),
+        (43, vec![0, 0, 100, 100]),
+        (14, vec![0, 0, 20]),
+    ] {
+        records.extend_from_slice(&kind.to_le_bytes());
+        records.extend_from_slice(&(8u32 + words.len() as u32 * 4).to_le_bytes());
+        for word in words {
+            records.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    let mut header = vec![
+        1u32,
+        88,
+        0,
+        0,
+        100,
+        100,
+        0,
+        0,
+        2646,
+        2646,
+        0x464d4520,
+        0x10000,
+        88 + records.len() as u32,
+        5,
+        2,
+        0,
+        0,
+        0,
+        1024,
+        768,
+        270,
+        203,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect::<Vec<_>>();
+    header.extend(records);
+    header
+}
+
+#[test]
+fn emf_and_tiff_images_render_without_external_converters() {
+    let mut tiff = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 128, 255, 255]))
+        .write_to(&mut tiff, image::ImageFormat::Tiff)
+        .unwrap();
+    for (extension, bytes, expected) in [
+        ("emf", red_emf(), [255, 0, 0, 255]),
+        ("tiff", tiff.into_inner(), [0, 128, 255, 255]),
+    ] {
+        let body=shape("").replace("<a:noFill/>","<a:blipFill><a:blip r:embed=\"image\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>");
+        let target = format!("../media/sample.{extension}");
+        let path = format!("ppt/media/sample.{extension}");
+        let p = pptx::read(&with_image(
+            fixture(
+                &body,
+                vec![(
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("image", "image", &target)]),
+                )],
+            ),
+            &path,
+            &bytes,
+        ))
+        .unwrap();
+        assert!(p.diagnostics.is_empty(), "{extension}: {:?}", p.diagnostics);
+        assert_eq!(rendered_samples(&p, &[[160, 70]])[0], expected);
+        compile_import(&p);
+    }
+}
+
 #[test]
 fn off_frame_radial_focus_is_diagnosed_without_a_clamped_replacement() {
     for path in ["circle", "rect"] {
