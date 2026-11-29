@@ -133,12 +133,7 @@ pub(super) fn read(
                 .next()
                 .unwrap_or_else(|| format!("Series {}", series_index + 1));
             let fill = fill(ctx, n)
-                .or_else(|| {
-                    child(n, "spPr")
-                        .and_then(|p| child(p, "ln"))
-                        .and_then(|p| ctx.theme.stroke(p, None))
-                        .map(|s| s.paint)
-                })
+                .or_else(|| shape_stroke(ctx, n).map(|s| s.paint))
                 .unwrap_or_else(|| palette(ctx, series_index));
             let stroke = child(n, "spPr")
                 .and_then(|n| child(n, "ln"))
@@ -418,22 +413,10 @@ pub(super) fn read(
             && !flag(axis, "delete", false)
         {
             let style = text_style(ctx, axis, &base)?;
-            let grid = child(axis, "majorGridlines");
-            let grid_stroke = grid
-                .and_then(|n| child(n, "spPr"))
-                .and_then(|n| child(n, "ln"))
-                .and_then(|n| ctx.theme.stroke(n, None))
-                .unwrap_or_else(|| {
-                    line_style(
-                        Brush::Solid {
-                            color: [217, 217, 217, 255],
-                        },
-                        0.75,
-                    )
-                });
+            let grid = grid_stroke(ctx, axis);
             for &v in &scale.ticks {
                 let c = coord(v);
-                if grid.is_some() {
+                if let Some(stroke) = &grid {
                     polyline(
                         &mut out,
                         if horizontal {
@@ -442,7 +425,7 @@ pub(super) fn read(
                             vec![[area.x, c], [area.right(), c]]
                         },
                         None,
-                        Some(grid_stroke.clone()),
+                        Some(stroke.clone()),
                         false,
                     );
                 }
@@ -539,10 +522,7 @@ pub(super) fn read(
                     );
                 }
             }
-            if let Some(line) = child(axis, "spPr")
-                .and_then(|n| child(n, "ln"))
-                .and_then(|n| ctx.theme.stroke(n, None))
-            {
+            if let Some(line) = shape_stroke(ctx, axis) {
                 let zero = coord(0.);
                 polyline(
                     &mut out,
@@ -669,9 +649,7 @@ pub(super) fn read(
                         &mut out,
                         rect,
                         Some(point_fill(ctx, s, i, flag(*kind, "varyColors", false))),
-                        child(s.node, "spPr")
-                            .and_then(|p| child(p, "ln"))
-                            .and_then(|p| ctx.theme.stroke(p, None)),
+                        shape_stroke(ctx, s.node),
                     );
                 } else {
                     let at = if !horizontal {
@@ -689,7 +667,7 @@ pub(super) fn read(
                     {
                         let default_marker =
                             scatter && matches!(style, "marker" | "lineMarker" | "smoothMarker");
-                        marker_with_default(ctx, &mut annotations, s, i, at, default_marker)?;
+                        marker(ctx, &mut annotations, s, i, at, default_marker)?;
                     }
                 }
                 for errors in &s.errors {
@@ -847,6 +825,22 @@ fn flag(n: Node<'_, '_>, name: &str, default: bool) -> bool {
 fn fill(ctx: &Context<'_>, n: Node<'_, '_>) -> Option<Brush> {
     child(n, "spPr").and_then(|n| ctx.theme.brush(n, None))
 }
+fn shape_stroke(ctx: &Context<'_>, n: Node<'_, '_>) -> Option<Stroke> {
+    child(n, "spPr")
+        .and_then(|n| child(n, "ln"))
+        .and_then(|n| ctx.theme.stroke(n, None))
+}
+fn grid_stroke(ctx: &Context<'_>, axis: Node<'_, '_>) -> Option<Stroke> {
+    child(axis, "majorGridlines").map(|n| shape_stroke(ctx, n).unwrap_or_else(default_grid_stroke))
+}
+fn default_grid_stroke() -> Stroke {
+    line_style(
+        Brush::Solid {
+            color: [217, 217, 217, 255],
+        },
+        0.75,
+    )
+}
 fn palette(ctx: &Context<'_>, index: usize) -> Brush {
     Brush::Solid {
         color: *ctx
@@ -944,27 +938,15 @@ fn draw_x_axis(
     base: &TextStyle,
 ) -> Result<()> {
     let style = text_style(ctx, node, base)?;
-    let grid = child(node, "majorGridlines");
-    let line = |node| {
-        child(node, "spPr")
-            .and_then(|p| child(p, "ln"))
-            .and_then(|p| ctx.theme.stroke(p, None))
-    };
+    let grid = grid_stroke(ctx, node);
     for &v in &scale.ticks {
         let x = area.x + scale.fraction(v) * area.width;
-        if let Some(grid) = grid {
+        if let Some(stroke) = &grid {
             polyline(
                 out,
                 vec![[x, area.y], [x, area.bottom()]],
                 None,
-                Some(line(grid).unwrap_or_else(|| {
-                    line_style(
-                        Brush::Solid {
-                            color: [217, 217, 217, 255],
-                        },
-                        0.75,
-                    )
-                })),
+                Some(stroke.clone()),
                 false,
             );
         }
@@ -988,7 +970,7 @@ fn draw_x_axis(
             );
         }
     }
-    if let Some(stroke) = line(node) {
+    if let Some(stroke) = shape_stroke(ctx, node) {
         let y = if val(node, "axPos", "b") == "t" {
             area.y
         } else {
@@ -1285,16 +1267,6 @@ fn marker(
     ctx: &Context<'_>,
     out: &mut Vec<Element>,
     s: &Series<'_>,
-    _index: usize,
-    at: [f64; 2],
-) -> Result<()> {
-    marker_with_default(ctx, out, s, _index, at, false)
-}
-
-fn marker_with_default(
-    ctx: &Context<'_>,
-    out: &mut Vec<Element>,
-    s: &Series<'_>,
     index: usize,
     at: [f64; 2],
     default: bool,
@@ -1316,17 +1288,12 @@ fn marker_with_default(
         "triangle" => "triangle",
         _ => "rect",
     };
-    let xml = format!("<prstGeom prst=\"{shape}\"/>");
-    let doc = parse(&xml)?;
     let fill = m
         .and_then(|m| fill(ctx, m))
         .unwrap_or_else(|| s.fill.clone());
-    let stroke = m
-        .and_then(|m| child(m, "spPr"))
-        .and_then(|n| child(n, "ln"))
-        .and_then(|n| ctx.theme.stroke(n, None));
-    out.extend(geometry::shapes(
-        Some(doc.root_element()),
+    let stroke = m.and_then(|n| shape_stroke(ctx, n));
+    out.extend(geometry::preset(
+        shape,
         Rect {
             x: at[0] - size / 2.,
             y: at[1] - size / 2.,
@@ -1448,9 +1415,7 @@ fn draw_pie(
         }
         let point = children(s.node, "dPt").find(|n| value(*n, "idx", -1.) == i as f64);
         let stroke = point
-            .and_then(|n| child(n, "spPr"))
-            .and_then(|n| child(n, "ln"))
-            .and_then(|n| ctx.theme.stroke(n, None))
+            .and_then(|n| shape_stroke(ctx, n))
             .or_else(|| Some(line_style(Brush::Solid { color: [255; 4] }, 1.)));
         polyline(out, points, Some(point_fill(ctx, s, i, true)), stroke, true);
         let labels = child(s.node, "dLbls").or_else(|| child(kind, "dLbls"));
@@ -1498,12 +1463,7 @@ fn draw_radar(
         let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * i as f64 / n as f64;
         [center[0] + a.cos() * r, center[1] + a.sin() * r]
     };
-    let grid = line_style(
-        Brush::Solid {
-            color: [217, 217, 217, 255],
-        },
-        0.75,
-    );
+    let grid = default_grid_stroke();
     for ring in 1..=5 {
         polyline(
             out,
@@ -1558,7 +1518,7 @@ fn draw_radar(
             true,
         );
         for (i, at) in points.into_iter().enumerate() {
-            marker(ctx, out, s, i, at)?;
+            marker(ctx, out, s, i, at, false)?;
         }
     }
     Ok(())

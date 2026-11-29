@@ -50,174 +50,156 @@ pub(super) fn shapes(
             stroke,
         })]);
     };
-    if geometry.tag_name().name() == "prstGeom" {
-        static DEFINITIONS: std::sync::OnceLock<roxmltree::Document<'static>> =
-            std::sync::OnceLock::new();
-        let definitions = DEFINITIONS.get_or_init(|| {
-            parse(include_str!("../../../assets/ooxml/preset-shapes.xml"))
-                .expect("valid bundled DrawingML presets")
-        });
-        if let Some(definition) = child(
-            definitions.root_element(),
-            geometry.attribute("prst").unwrap_or(""),
-        ) {
-            let xml = definition.document().input_text();
-            let overrides: Vec<_> = child(geometry, "avLst")
-                .into_iter()
-                .flat_map(|n| children(n, "gd"))
-                .collect();
-            let mut custom = String::from(
-                "<custGeom xmlns:ns0=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><avLst>",
-            );
-            for gd in child(definition, "avLst")
-                .into_iter()
-                .flat_map(|n| children(n, "gd"))
-            {
-                if !overrides
-                    .iter()
-                    .any(|n| n.attribute("name") == gd.attribute("name"))
-                {
-                    custom.push_str(&xml[gd.range()]);
-                }
-            }
-            for gd in overrides {
-                custom.push_str(&format!(
-                    "<gd name=\"{}\" fmla=\"{}\"/>",
-                    gd.attribute("name").unwrap_or(""),
-                    gd.attribute("fmla")
-                        .unwrap_or("")
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('"', "&quot;")
-                ));
-            }
-            custom.push_str("</avLst>");
-            for name in ["gdLst", "pathLst"] {
-                if let Some(n) = child(definition, name) {
-                    custom.push_str(&xml[n.range()]);
-                }
-            }
-            custom.push_str("</custGeom>");
-            let document = parse(&custom)?;
-            return shapes(Some(document.root_element()), bounds, fill, stroke);
-        }
+    match geometry.tag_name().name() {
+        "prstGeom" => paths(
+            preset_definition(geometry.attribute("prst").unwrap_or(""))?,
+            child(geometry, "avLst"),
+            bounds,
+            fill,
+            stroke,
+        ),
+        "custGeom" => paths(geometry, None, bounds, fill, stroke),
+        other => bail!("unsupported geometry: {other}"),
     }
+}
+
+fn preset_definition(name: &str) -> Result<Node<'static, 'static>> {
+    static DEFINITIONS: std::sync::OnceLock<roxmltree::Document<'static>> =
+        std::sync::OnceLock::new();
+    let definitions = DEFINITIONS.get_or_init(|| {
+        parse(include_str!("../../../assets/ooxml/preset-shapes.xml"))
+            .expect("valid bundled DrawingML presets")
+    });
+    child(definitions.root_element(), name)
+        .with_context(|| format!("unsupported preset geometry: {name}"))
+}
+
+pub(super) fn preset(
+    name: &str,
+    bounds: Rect,
+    fill: Option<Brush>,
+    stroke: Option<Stroke>,
+) -> Result<Vec<Element>> {
+    paths(preset_definition(name)?, None, bounds, fill, stroke)
+}
+
+fn paths(
+    geometry: Node<'_, '_>,
+    adjustments: Option<Node<'_, '_>>,
+    bounds: Rect,
+    fill: Option<Brush>,
+    stroke: Option<Stroke>,
+) -> Result<Vec<Element>> {
     let mut shapes = Vec::new();
-    if geometry.tag_name().name() == "custGeom" {
-        let paths = child(geometry, "pathLst").context("custom geometry has no paths")?;
-        for path in children(paths, "path") {
-            let w = number(path, "w", bounds.width * 12700.).max(1.);
-            let h = number(path, "h", bounds.height * 12700.).max(1.);
-            let mut vars = guides(geometry, w, h)?;
-            vars.insert("w".into(), w);
-            vars.insert("h".into(), h);
-            let mut commands = Vec::new();
-            let mut cursor = [0., 0.];
-            for segment in path.children().filter(|n| n.is_element()) {
-                let point = |p: Node<'_, '_>| -> Result<[f64; 2]> {
-                    Ok([
-                        resolve(p.attribute("x").context("path point has no x")?, &vars)?
-                            * bounds.width
-                            / w,
-                        resolve(p.attribute("y").context("path point has no y")?, &vars)?
-                            * bounds.height
-                            / h,
-                    ])
-                };
-                match segment.tag_name().name() {
-                    "moveTo" | "lnTo" => {
-                        let p = point(child(segment, "pt").context("path segment has no point")?)?;
-                        commands.push(if segment.tag_name().name() == "moveTo" {
-                            PathCommand::Move(p)
-                        } else {
-                            PathCommand::Line(p)
-                        });
-                        cursor = p;
-                    }
-                    "cubicBezTo" => {
-                        let points: Vec<_> =
-                            children(segment, "pt").map(point).collect::<Result<_>>()?;
-                        ensure!(points.len() == 3, "cubic path requires three points");
-                        commands.push(PathCommand::Cubic([points[0], points[1], points[2]]));
-                        cursor = points[2];
-                    }
-                    "quadBezTo" => {
-                        let points: Vec<_> =
-                            children(segment, "pt").map(point).collect::<Result<_>>()?;
-                        ensure!(points.len() == 2, "quadratic path requires two points");
-                        commands.push(PathCommand::Cubic([
-                            [
-                                cursor[0] + (points[0][0] - cursor[0]) * 2. / 3.,
-                                cursor[1] + (points[0][1] - cursor[1]) * 2. / 3.,
-                            ],
-                            [
-                                points[1][0] + (points[0][0] - points[1][0]) * 2. / 3.,
-                                points[1][1] + (points[0][1] - points[1][1]) * 2. / 3.,
-                            ],
-                            points[1],
-                        ]));
-                        cursor = points[1];
-                    }
-                    "arcTo" => {
-                        let value = |key: &str| {
-                            resolve(
-                                segment
-                                    .attribute(key)
-                                    .with_context(|| format!("arc has no {key}"))?,
-                                &vars,
-                            )
-                        };
-                        let rx = value("wR")? * bounds.width / w;
-                        let ry = value("hR")? * bounds.height / h;
-                        let start = value("stAng")? / 60_000.;
-                        let sweep = value("swAng")? / 60_000.;
-                        ensure!(
-                            rx >= 0. && ry >= 0. && sweep.abs() <= 360.001,
-                            "invalid elliptical arc"
-                        );
-                        // Resolve ray angles in the path coordinate system,
-                        // before it is stretched to the shape's dimensions.
-                        let (start, sweep) =
-                            ellipse_sweep(value("wR")?, value("hR")?, start, sweep);
-                        cursor = parametric_arc(&mut commands, cursor, rx, ry, start, sweep);
-                    }
-                    "close" => commands.push(PathCommand::Close),
-                    other => bail!("unsupported custom path command: {other}"),
-                }
-            }
-            // Intermediate guide products can exceed EMU coordinate ranges
-            // (e.g. circular-arrow intersection formulas square determinants).
-            // Apply the coordinate bound only after the path is resolved.
-            for command in &commands {
-                let points: &[[f64; 2]] = match command {
-                    PathCommand::Move(p) | PathCommand::Line(p) => std::slice::from_ref(p),
-                    PathCommand::Cubic(p) => p,
-                    PathCommand::Close => &[],
-                };
-                ensure!(
-                    points
-                        .iter()
-                        .flatten()
-                        .all(|v| v.is_finite() && v.abs() <= 1e15),
-                    "invalid resolved path coordinate"
-                );
-            }
-            let fill = path_fill(fill.clone(), path.attribute("fill").unwrap_or("norm"))?;
-            let stroke = if boolean(path, "stroke", true) {
-                stroke.clone()
-            } else {
-                None
+    let paths = child(geometry, "pathLst").context("geometry has no paths")?;
+    for path in children(paths, "path") {
+        let w = number(path, "w", bounds.width * 12700.).max(1.);
+        let h = number(path, "h", bounds.height * 12700.).max(1.);
+        let mut vars = guides(geometry, adjustments, w, h)?;
+        vars.insert("w".into(), w);
+        vars.insert("h".into(), h);
+        let mut commands = Vec::new();
+        let mut cursor = [0., 0.];
+        for segment in path.children().filter(|n| n.is_element()) {
+            let point = |p: Node<'_, '_>| -> Result<[f64; 2]> {
+                Ok([
+                    resolve(p.attribute("x").context("path point has no x")?, &vars)?
+                        * bounds.width
+                        / w,
+                    resolve(p.attribute("y").context("path point has no y")?, &vars)?
+                        * bounds.height
+                        / h,
+                ])
             };
-            shapes.push(Element::Shape(VectorShape {
-                bounds,
-                commands,
-                fill,
-                stroke,
-            }));
+            match segment.tag_name().name() {
+                "moveTo" | "lnTo" => {
+                    let p = point(child(segment, "pt").context("path segment has no point")?)?;
+                    commands.push(if segment.tag_name().name() == "moveTo" {
+                        PathCommand::Move(p)
+                    } else {
+                        PathCommand::Line(p)
+                    });
+                    cursor = p;
+                }
+                "cubicBezTo" => {
+                    let points: Vec<_> =
+                        children(segment, "pt").map(point).collect::<Result<_>>()?;
+                    ensure!(points.len() == 3, "cubic path requires three points");
+                    commands.push(PathCommand::Cubic([points[0], points[1], points[2]]));
+                    cursor = points[2];
+                }
+                "quadBezTo" => {
+                    let points: Vec<_> =
+                        children(segment, "pt").map(point).collect::<Result<_>>()?;
+                    ensure!(points.len() == 2, "quadratic path requires two points");
+                    commands.push(PathCommand::Cubic([
+                        [
+                            cursor[0] + (points[0][0] - cursor[0]) * 2. / 3.,
+                            cursor[1] + (points[0][1] - cursor[1]) * 2. / 3.,
+                        ],
+                        [
+                            points[1][0] + (points[0][0] - points[1][0]) * 2. / 3.,
+                            points[1][1] + (points[0][1] - points[1][1]) * 2. / 3.,
+                        ],
+                        points[1],
+                    ]));
+                    cursor = points[1];
+                }
+                "arcTo" => {
+                    let value = |key: &str| {
+                        resolve(
+                            segment
+                                .attribute(key)
+                                .with_context(|| format!("arc has no {key}"))?,
+                            &vars,
+                        )
+                    };
+                    let rx = value("wR")? * bounds.width / w;
+                    let ry = value("hR")? * bounds.height / h;
+                    let start = value("stAng")? / 60_000.;
+                    let sweep = value("swAng")? / 60_000.;
+                    ensure!(
+                        rx >= 0. && ry >= 0. && sweep.abs() <= 360.001,
+                        "invalid elliptical arc"
+                    );
+                    // Resolve ray angles in the path coordinate system,
+                    // before it is stretched to the shape's dimensions.
+                    let (start, sweep) = ellipse_sweep(value("wR")?, value("hR")?, start, sweep);
+                    cursor = parametric_arc(&mut commands, cursor, rx, ry, start, sweep);
+                }
+                "close" => commands.push(PathCommand::Close),
+                other => bail!("unsupported custom path command: {other}"),
+            }
         }
-    } else {
-        let name = geometry.attribute("prst").unwrap_or("rect");
-        bail!("unsupported preset geometry: {name}");
+        // Intermediate guide products can exceed EMU coordinate ranges
+        // (e.g. circular-arrow intersection formulas square determinants).
+        // Apply the coordinate bound only after the path is resolved.
+        for command in &commands {
+            let points: &[[f64; 2]] = match command {
+                PathCommand::Move(p) | PathCommand::Line(p) => std::slice::from_ref(p),
+                PathCommand::Cubic(p) => p,
+                PathCommand::Close => &[],
+            };
+            ensure!(
+                points
+                    .iter()
+                    .flatten()
+                    .all(|v| v.is_finite() && v.abs() <= 1e15),
+                "invalid resolved path coordinate"
+            );
+        }
+        let fill = path_fill(fill.clone(), path.attribute("fill").unwrap_or("norm"))?;
+        let stroke = if boolean(path, "stroke", true) {
+            stroke.clone()
+        } else {
+            None
+        };
+        shapes.push(Element::Shape(VectorShape {
+            bounds,
+            commands,
+            fill,
+            stroke,
+        }));
     }
     Ok(shapes)
 }
@@ -324,7 +306,12 @@ fn ellipse_angle(rx: f64, ry: f64, angle: f64) -> f64 {
     }
 }
 
-fn guides(node: Node<'_, '_>, w: f64, h: f64) -> Result<BTreeMap<String, f64>> {
+fn guides(
+    node: Node<'_, '_>,
+    adjustments: Option<Node<'_, '_>>,
+    w: f64,
+    h: f64,
+) -> Result<BTreeMap<String, f64>> {
     let ss = w.min(h);
     let mut vars: BTreeMap<_, _> = [
         ("w", w),
@@ -354,34 +341,42 @@ fn guides(node: Node<'_, '_>, w: f64, h: f64) -> Result<BTreeMap<String, f64>> {
         vars.insert(format!("ssd{d}"), ss / d as f64);
     }
     for list in ["avLst", "gdLst"] {
-        if let Some(list) = child(node, list) {
-            let mut pending: Vec<_> = children(list, "gd").collect();
-            ensure!(pending.len() <= 1024, "too many geometry guides");
-            while !pending.is_empty() {
-                let before = pending.len();
-                pending.retain(|n| {
-                    if let (Some(name), Some(formula)) = (n.attribute("name"), n.attribute("fmla"))
-                        && let Ok(value) = formula_value(formula, &vars)
-                    {
-                        vars.insert(name.into(), value);
-                        false
-                    } else {
-                        true
-                    }
-                });
-                ensure!(
-                    pending.len() < before,
-                    "unresolved or unsupported geometry guide: {} = {}",
-                    pending
-                        .first()
-                        .and_then(|n| n.attribute("name"))
-                        .unwrap_or(""),
-                    pending
-                        .first()
-                        .and_then(|n| n.attribute("fmla"))
-                        .unwrap_or("")
-                );
-            }
+        let overrides = adjustments.filter(|_| list == "avLst");
+        let mut pending: Vec<_> = child(node, list)
+            .into_iter()
+            .flat_map(|n| children(n, "gd"))
+            .filter(|gd| {
+                overrides.is_none_or(|n| {
+                    !children(n, "gd").any(|local| local.attribute("name") == gd.attribute("name"))
+                })
+            })
+            .chain(overrides.into_iter().flat_map(|n| children(n, "gd")))
+            .collect();
+        ensure!(pending.len() <= 1024, "too many geometry guides");
+        while !pending.is_empty() {
+            let before = pending.len();
+            pending.retain(|n| {
+                if let (Some(name), Some(formula)) = (n.attribute("name"), n.attribute("fmla"))
+                    && let Ok(value) = formula_value(formula, &vars)
+                {
+                    vars.insert(name.into(), value);
+                    false
+                } else {
+                    true
+                }
+            });
+            ensure!(
+                pending.len() < before,
+                "unresolved or unsupported geometry guide: {} = {}",
+                pending
+                    .first()
+                    .and_then(|n| n.attribute("name"))
+                    .unwrap_or(""),
+                pending
+                    .first()
+                    .and_then(|n| n.attribute("fmla"))
+                    .unwrap_or("")
+            );
         }
     }
     Ok(vars)
