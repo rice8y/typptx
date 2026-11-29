@@ -30,6 +30,9 @@ impl Rect {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TextStyle {
+    /// DrawingML capitalization: `all`, `small`, or absent for unchanged case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capitalization: Option<String>,
     #[serde(default)]
     pub rtl: bool,
     pub font: String,
@@ -312,6 +315,9 @@ pub struct ParagraphLine {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TextBlock {
+    /// Independent clockwise text-body rotation in degrees (DrawingML).
+    #[serde(default)]
+    pub text_rotation: f64,
     /// Text-frame margins in top, right, bottom, left order.
     #[serde(default)]
     pub inset: [f64; 4],
@@ -347,6 +353,9 @@ pub struct TextBlock {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TableCell {
+    /// Rotated horizontal text (`vert` or `vert270`), not CJK vertical typesetting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical: Option<String>,
     pub wrap: bool,
     pub row: usize,
     pub column: usize,

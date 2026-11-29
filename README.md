@@ -63,7 +63,9 @@ Importing `slides.pptx` creates `slides.typ`, `slides.theme.typ`, and any requir
 
 Use `--typst-format plain` for standalone Typst pages. Load extracted fonts with `--font-path slides.assets/fonts` when compiling.
 
-PPTX import reads EMF/WMF and TIFF pictures, text highlights and columns, plain WordArt, and editable embedded EOT fonts (including MTX compression). Cached bar, line, pie, doughnut, radar, and combined charts become editable marks and labels; automatic layout may differ from Office, and linked workbooks are not evaluated.
+PPTX import reads EMF/WMF and TIFF pictures, text highlights and columns, capitalization and font-supported small caps, rotated text and table cells, plain WordArt, and editable embedded EOT fonts (including MTX compression). The 187 DrawingML preset geometries retain their adjustment guides and paths. Bitmap color replacement includes transparent colors.
+
+Cached bar, line, area, scatter, pie, doughnut, radar, and combined charts become editable marks and labels. Numeric and logarithmic axes, saved axis limits, and fixed, percentage, or cached custom error bars are supported. Automatic layout may differ from Office, and linked workbooks are not evaluated.
 
 ### Themes and slide masters
 
@@ -76,6 +78,7 @@ Repeated Typst backgrounds and page decorations become shared PowerPoint slide m
 - Inline graphics and changed animation states may need separate edits.
 - PPTX import uses fixed coordinates and does not recover original Typst macros.
 - Office chart layout, blurred shadows, and font-dependent wrapping can differ. Unsupported path-gradient fills are reported rather than replaced by a shifted gradient.
+- Smoothed chart curves, trendlines, statistical error bars, 3D charts, warped WordArt, and CJK vertical typesetting remain unsupported. Rotated horizontal text is supported.
 - Unsupported PPTX objects stop conversion. Use `--report` for details or `--skip-unsupported` to omit them.
 
 ## License

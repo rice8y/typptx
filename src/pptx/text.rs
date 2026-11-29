@@ -21,6 +21,7 @@ macro_rules! character_properties {
             // Use a positive threshold to enable the source's kerning setting.
             kerning: Some(if s.kerning { 1 } else { 0 }),
             bold: Some(s.bold.into()),
+            capital: s.capitalization.as_deref().map(enumeration),
             italic: Some(s.italic.into()),
             underline: Some(enumeration(if s.underline { "sng" } else { "none" })),
             strike: Some(enumeration(if s.strike { "sngStrike" } else { "noStrike" })),
@@ -753,6 +754,8 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
         }),
         text_body: Some(Box::new(p::TextBody {
             body_properties: Box::new(a::BodyProperties {
+                rotation: (block.text_rotation != 0.)
+                    .then(|| (block.text_rotation * 60_000.).round() as i32),
                 // A group flip alone does not mirror PowerPoint text glyphs.
                 scene3_d_type: block.mirror_x.then(|| {
                     Box::new(a::Scene3DType {

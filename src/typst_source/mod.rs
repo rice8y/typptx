@@ -483,7 +483,9 @@ fn curve(shape: &VectorShape) -> String {
                 point(p[1]),
                 point(p[2])
             ),
-            PathCommand::Close => "curve.close()".into(),
+            // DrawingML closes with a straight segment. Typst's default
+            // smooth closure adds a new Bézier, even at an existing endpoint.
+            PathCommand::Close => "curve.close(mode: \"straight\")".into(),
         })
         .collect::<Vec<_>>()
         .join(", ");

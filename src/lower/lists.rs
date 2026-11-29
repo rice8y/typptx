@@ -349,6 +349,7 @@ fn list_blocks(
                     centered_markers.push((
                         label_page.leaves[0],
                         TextBlock {
+                            text_rotation: 0.,
                             columns: 1,
                             column_spacing: 0.,
                             fit_to_frame: false,
@@ -417,6 +418,7 @@ fn list_blocks(
                 (
                     order,
                     TextBlock {
+                        text_rotation: 0.,
                         columns: 1,
                         column_spacing: 0.,
                         fit_to_frame: false,
@@ -448,6 +450,7 @@ fn list_blocks(
     Ok(vec![(
         np.leaves[0],
         TextBlock {
+            text_rotation: 0.,
             columns: 1,
             column_spacing: 0.,
             fit_to_frame: false,

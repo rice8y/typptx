@@ -5,6 +5,7 @@ use roxmltree::Node;
 
 pub(super) fn base_style(ctx: &Context<'_>) -> TextStyle {
     TextStyle {
+        capitalization: None,
         highlight: None,
         rtl: false,
         font: ctx.theme.minor.clone(),
@@ -69,6 +70,7 @@ pub(super) fn block<'a>(
     let mut columns = 1;
     let mut column_spacing = 0.;
     let mut fit_to_frame = false;
+    let mut text_rotation = 0.;
     let mut base = base_style(ctx);
     for layer in layers {
         if let Some(style) = child(*layer, "style").and_then(|n| child(n, "fontRef")) {
@@ -119,11 +121,8 @@ pub(super) fn block<'a>(
                 if let Some(warp) = child(p, "prstTxWarp") {
                     fit_to_frame = warp.attribute("prst") == Some("textPlain");
                 }
-                if number(p, "rot", 0.).abs() > 0. {
-                    ctx.issue(
-                        "unsupported_pptx_text",
-                        "Independent text-body rotation is unsupported.",
-                    );
+                if p.attribute("rot").is_some() {
+                    text_rotation = number(p, "rot", 0.) / 60_000.;
                 }
                 if child(p, "prstTxWarp").is_some_and(|n| {
                     !matches!(n.attribute("prst"), Some("textNoShape" | "textPlain"))
@@ -152,6 +151,7 @@ pub(super) fn block<'a>(
         "text"
     };
     Ok(TextBlock {
+        text_rotation,
         columns,
         column_spacing,
         fit_to_frame,
@@ -455,11 +455,25 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
     if let Some(rtl) = child(p, "rtl") {
         style.rtl = boolean(rtl, "val", true);
     }
-    if p.attribute("cap").is_some_and(|v| v != "none") {
-        ctx.issue(
-            "unsupported_pptx_text",
-            "Automatic capitalization/small caps are unsupported.",
-        );
+    if let Some(cap) = p.attribute("cap") {
+        style.capitalization = match cap {
+            "none" => None,
+            "all" => Some(cap.into()),
+            "small" => {
+                ctx.issue(
+                    "pptx_font_feature",
+                    "Small capitals use the font's OpenType smcp feature in Typst; fonts without that feature retain normal letterforms.",
+                );
+                Some(cap.into())
+            }
+            _ => {
+                ctx.issue(
+                    "unsupported_pptx_text",
+                    format!("Unknown capitalization: {cap}"),
+                );
+                None
+            }
+        };
     }
 }
 

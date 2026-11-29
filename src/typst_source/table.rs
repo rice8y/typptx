@@ -12,7 +12,7 @@ impl Writer {
         };
         let mut entries = Vec::new();
         for cell in &table.cells {
-            let content = self.paragraphs(&cell.paragraphs, 1., true)?;
+            let mut content = self.paragraphs(&cell.paragraphs, 1., cell.wrap)?;
             let vertical = match cell.vertical_alignment.as_str() {
                 "ctr" => "horizon",
                 "b" => "bottom",
@@ -20,6 +20,26 @@ impl Writer {
             };
             let fill = cell.fill.as_ref().map_or("none".into(), brush);
             let [top, right, bottom, left] = cell.text_inset;
+            if let Some(orientation) = &cell.vertical {
+                let width = table.column_widths[cell.column..cell.column + cell.column_span]
+                    .iter()
+                    .sum::<f64>()
+                    - left
+                    - right;
+                let height = table.row_heights[cell.row..cell.row + cell.row_span]
+                    .iter()
+                    .sum::<f64>()
+                    - top
+                    - bottom;
+                let angle = if orientation == "vert270" { -90 } else { 90 };
+                // Lay out against the physical height, then rotate a complete
+                // frame. Typst keeps the table cell and its text editable.
+                content = format!(
+                    "#rotate({angle}deg, reflow: true)[#block(width: {}pt, height: {}pt, breakable: false)[#align({vertical})[{content}]]]",
+                    number(height.max(0.01)),
+                    number(width.max(0.01))
+                );
+            }
             entries.push(format!("table.cell(x: {}, y: {}, colspan: {}, rowspan: {}, fill: {fill}, align: left + {vertical}, inset: (top: {}pt, right: {}pt, bottom: {}pt, left: {}pt))[{content}]",
                 cell.column,cell.row,cell.column_span,cell.row_span,number(top),number(right),number(bottom),number(left)));
         }

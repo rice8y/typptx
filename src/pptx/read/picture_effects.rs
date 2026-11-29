@@ -8,6 +8,12 @@ enum Effect {
     Grayscale,
     Duotone([u8; 4], [u8; 4]),
     Alpha(f64),
+    ColorChange {
+        from: [u8; 4],
+        to: [u8; 4],
+        use_alpha: bool,
+    },
+    ColorReplace([u8; 4]),
 }
 
 /// Apply bitmap effects to an editable image asset; leave unmodified media
@@ -46,6 +52,26 @@ pub(super) fn apply(
                 ensure!(colors.len() == 2, "duotone requires two colors");
                 effects.push(Effect::Duotone(colors[0], colors[1]));
             }
+            "clrChange" => {
+                let from = child(node, "clrFrom")
+                    .and_then(|n| ctx.theme.color(n, None))
+                    .ok_or_else(|| anyhow::anyhow!("invalid picture replacement source color"))?;
+                let to = child(node, "clrTo")
+                    .and_then(|n| ctx.theme.color(n, None))
+                    .ok_or_else(|| anyhow::anyhow!("invalid picture replacement target color"))?;
+                effects.push(Effect::ColorChange {
+                    from,
+                    to,
+                    use_alpha: boolean(node, "useA", true),
+                });
+            }
+            "clrRepl" => {
+                let color = ctx
+                    .theme
+                    .color(node, None)
+                    .ok_or_else(|| anyhow::anyhow!("invalid picture replacement color"))?;
+                effects.push(Effect::ColorReplace(color));
+            }
             other => unsupported.push(other),
         }
     }
@@ -76,6 +102,19 @@ pub(super) fn apply(
     for effect in effects {
         for pixel in bitmap.pixels_mut() {
             match effect {
+                Effect::ColorChange {
+                    from,
+                    to,
+                    use_alpha,
+                } => {
+                    if pixel.0[..3] == from[..3] && (!use_alpha || pixel[3] == from[3]) {
+                        pixel.0[..3].copy_from_slice(&to[..3]);
+                        if use_alpha {
+                            pixel[3] = to[3];
+                        }
+                    }
+                }
+                Effect::ColorReplace(color) => pixel.0[..3].copy_from_slice(&color[..3]),
                 Effect::Grayscale => {
                     let gray = pixel.to_luma()[0];
                     pixel.0[..3].fill(gray);

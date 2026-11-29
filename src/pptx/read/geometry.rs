@@ -51,7 +51,12 @@ pub(super) fn shapes(
         })]);
     };
     if geometry.tag_name().name() == "prstGeom" {
-        let definitions = parse(include_str!("../../../assets/ooxml/preset-shapes.xml"))?;
+        static DEFINITIONS: std::sync::OnceLock<roxmltree::Document<'static>> =
+            std::sync::OnceLock::new();
+        let definitions = DEFINITIONS.get_or_init(|| {
+            parse(include_str!("../../../assets/ooxml/preset-shapes.xml"))
+                .expect("valid bundled DrawingML presets")
+        });
         if let Some(definition) = child(
             definitions.root_element(),
             geometry.attribute("prst").unwrap_or(""),
@@ -180,11 +185,24 @@ pub(super) fn shapes(
                     other => bail!("unsupported custom path command: {other}"),
                 }
             }
-            let fill = if path.attribute("fill") == Some("none") {
-                None
-            } else {
-                fill.clone()
-            };
+            // Intermediate guide products can exceed EMU coordinate ranges
+            // (e.g. circular-arrow intersection formulas square determinants).
+            // Apply the coordinate bound only after the path is resolved.
+            for command in &commands {
+                let points: &[[f64; 2]] = match command {
+                    PathCommand::Move(p) | PathCommand::Line(p) => std::slice::from_ref(p),
+                    PathCommand::Cubic(p) => p,
+                    PathCommand::Close => &[],
+                };
+                ensure!(
+                    points
+                        .iter()
+                        .flatten()
+                        .all(|v| v.is_finite() && v.abs() <= 1e15),
+                    "invalid resolved path coordinate"
+                );
+            }
+            let fill = path_fill(fill.clone(), path.attribute("fill").unwrap_or("norm"))?;
             let stroke = if boolean(path, "stroke", true) {
                 stroke.clone()
             } else {
@@ -199,13 +217,7 @@ pub(super) fn shapes(
         }
     } else {
         let name = geometry.attribute("prst").unwrap_or("rect");
-        let commands = preset(name, bounds.width, bounds.height, geometry)?;
-        shapes.push(Element::Shape(VectorShape {
-            bounds,
-            commands,
-            fill,
-            stroke,
-        }));
+        bail!("unsupported preset geometry: {name}");
     }
     Ok(shapes)
 }
@@ -223,220 +235,37 @@ fn polygon(points: &[[f64; 2]]) -> Vec<PathCommand> {
     out
 }
 
-fn preset(name: &str, w: f64, h: f64, node: Node<'_, '_>) -> Result<Vec<PathCommand>> {
-    let adjustments = guides(node, 100_000., 100_000.)?;
-    let adj = |key: &str, default: f64| adjustments.get(key).copied().unwrap_or(default) / 100_000.;
-    Ok(match name {
-        "rect" => rect_commands(w, h),
-        "line" | "straightConnector1" => {
-            vec![PathCommand::Move([0., 0.]), PathCommand::Line([w, h])]
+fn path_fill(fill: Option<Brush>, mode: &str) -> Result<Option<Brush>> {
+    if mode == "none" {
+        return Ok(None);
+    }
+    let (factor, lighten) = match mode {
+        "norm" => return Ok(fill),
+        "lighten" => (0.6, true),
+        "lightenLess" => (0.8, true),
+        "darken" => (0.6, false),
+        "darkenLess" => (0.8, false),
+        _ => bail!("unsupported path fill mode: {mode}"),
+    };
+    let transform = |c: &mut [u8; 4]| {
+        for v in &mut c[..3] {
+            *v = (f64::from(*v) * factor + if lighten { 255. * (1. - factor) } else { 0. }).round()
+                as u8;
         }
-        "ellipse" => {
-            let mut c = vec![PathCommand::Move([w, h / 2.])];
-            arc(&mut c, [w, h / 2.], w / 2., h / 2., 0., 360.);
-            c.push(PathCommand::Close);
-            c
-        }
-        "star4" => {
-            let a = adj("adj", 12_500.).clamp(0., 0.5) / 2_f64.sqrt();
-            let (cx, cy) = (w / 2., h / 2.);
-            polygon(&[
-                [0., cy],
-                [cx - w * a, cy - h * a],
-                [cx, 0.],
-                [cx + w * a, cy - h * a],
-                [w, cy],
-                [cx + w * a, cy + h * a],
-                [cx, h],
-                [cx - w * a, cy + h * a],
-            ])
-        }
-        "homePlate" => {
-            let x = w - (w.min(h) * adj("adj", 50_000.)).clamp(0., w);
-            polygon(&[[0., 0.], [x, 0.], [w, h / 2.], [x, h], [0., h]])
-        }
-        "teardrop" => {
-            let a = adj("adj", 100_000.).clamp(0., 2.);
-            let tip = [w * (1. + a) / 2., h * (1. - a) / 2.];
-            let mut c = vec![PathCommand::Move([0., h / 2.])];
-            arc(&mut c, [0., h / 2.], w / 2., h / 2., 180., 90.);
-            let quadratic = |start: [f64; 2], control: [f64; 2], end: [f64; 2]| {
-                PathCommand::Cubic([
-                    [
-                        start[0] + (control[0] - start[0]) * 2. / 3.,
-                        start[1] + (control[1] - start[1]) * 2. / 3.,
-                    ],
-                    [
-                        end[0] + (control[0] - end[0]) * 2. / 3.,
-                        end[1] + (control[1] - end[1]) * 2. / 3.,
-                    ],
-                    end,
-                ])
-            };
-            c.push(quadratic([w / 2., 0.], [(w / 2. + tip[0]) / 2., 0.], tip));
-            c.push(quadratic(tip, [w, (h / 2. + tip[1]) / 2.], [w, h / 2.]));
-            arc(&mut c, [w, h / 2.], w / 2., h / 2., 0., 180.);
-            c.push(PathCommand::Close);
-            c
-        }
-        "donut" => {
-            let d = w.min(h) * adj("adj", 25_000.).clamp(0., 0.5);
-            let mut c = vec![PathCommand::Move([0., h / 2.])];
-            arc(&mut c, [0., h / 2.], w / 2., h / 2., 180., 360.);
-            c.push(PathCommand::Close);
-            c.push(PathCommand::Move([d, h / 2.]));
-            arc(&mut c, [d, h / 2.], w / 2. - d, h / 2. - d, 180., -360.);
-            c.push(PathCommand::Close);
-            c
-        }
-        "frame" => {
-            let d = w.min(h) * adj("adj1", 12_500.).clamp(0., 0.5);
-            let mut c = rect_commands(w, h);
-            c.extend(polygon(&[[d, d], [d, h - d], [w - d, h - d], [w - d, d]]));
-            c
-        }
-        "pie" => {
-            let start = (adj("adj1", 0.) * 100_000. / 60_000.).clamp(0., 360.);
-            let end = (adj("adj2", 16_200_000.) * 100_000. / 60_000.).clamp(0., 360.);
-            let sweep = if end > start {
-                end - start
-            } else {
-                end - start + 360.
-            };
-            let a = ellipse_angle(w / 2., h / 2., start.to_radians());
-            let p = [w / 2. * (1. + a.cos()), h / 2. * (1. + a.sin())];
-            let mut c = vec![PathCommand::Move(p)];
-            arc(&mut c, p, w / 2., h / 2., start, sweep);
-            c.push(PathCommand::Line([w / 2., h / 2.]));
-            c.push(PathCommand::Close);
-            c
-        }
-        "roundRect" => {
-            let r = (w.min(h) * adj("adj", 16_667.)).clamp(0., w.min(h) / 2.);
-            let k = 0.5522847498307936;
-            vec![
-                PathCommand::Move([r, 0.]),
-                PathCommand::Line([w - r, 0.]),
-                PathCommand::Cubic([[w - r + k * r, 0.], [w, r - k * r], [w, r]]),
-                PathCommand::Line([w, h - r]),
-                PathCommand::Cubic([[w, h - r + k * r], [w - r + k * r, h], [w - r, h]]),
-                PathCommand::Line([r, h]),
-                PathCommand::Cubic([[r - k * r, h], [0., h - r + k * r], [0., h - r]]),
-                PathCommand::Line([0., r]),
-                PathCommand::Cubic([[0., r - k * r], [r - k * r, 0.], [r, 0.]]),
-                PathCommand::Close,
-            ]
-        }
-        "triangle" => polygon(&[[w * adj("adj", 50_000.), 0.], [w, h], [0., h]]),
-        "rtTriangle" => polygon(&[[0., 0.], [w, h], [0., h]]),
-        "diamond" => polygon(&[[w / 2., 0.], [w, h / 2.], [w / 2., h], [0., h / 2.]]),
-        "parallelogram" => {
-            let x = (w.min(h) * adj("adj", 25_000.)).min(w / 2.);
-            polygon(&[[x, 0.], [w, 0.], [w - x, h], [0., h]])
-        }
-        "trapezoid" => {
-            let x = (w.min(h) * adj("adj", 25_000.)).min(w / 2.);
-            polygon(&[[x, 0.], [w - x, 0.], [w, h], [0., h]])
-        }
-        "pentagon" | "hexagon" | "heptagon" | "octagon" | "decagon" | "dodecagon" => {
-            let n = match name {
-                "pentagon" => 5,
-                "hexagon" => 6,
-                "heptagon" => 7,
-                "octagon" => 8,
-                "decagon" => 10,
-                _ => 12,
-            };
-            let points: Vec<_> = (0..n)
-                .map(|i| {
-                    let a =
-                        std::f64::consts::TAU * i as f64 / n as f64 - std::f64::consts::FRAC_PI_2;
-                    [w * (0.5 + 0.5 * a.cos()), h * (0.5 + 0.5 * a.sin())]
-                })
-                .collect();
-            polygon(&points)
-        }
-        "rightArrow" | "leftArrow" | "upArrow" | "downArrow" => {
-            let vertical = matches!(name, "upArrow" | "downArrow");
-            let (a, b) = if vertical { (h, w) } else { (w, h) };
-            let shaft = adj("adj1", 50_000.).clamp(0., 1.);
-            let tip = (a.min(b) * adj("adj2", 50_000.)).clamp(0., a);
-            let mut points = vec![
-                [0., b * (1. - shaft) / 2.],
-                [a - tip, b * (1. - shaft) / 2.],
-                [a - tip, 0.],
-                [a, b / 2.],
-                [a - tip, b],
-                [a - tip, b * (1. + shaft) / 2.],
-                [0., b * (1. + shaft) / 2.],
-            ];
-            for p in &mut points {
-                if matches!(name, "leftArrow" | "upArrow") {
-                    p[0] = a - p[0];
-                }
-                if vertical {
-                    p.swap(0, 1);
-                }
+    };
+    let mut fill = fill;
+    match &mut fill {
+        Some(Brush::Solid { color }) => transform(color),
+        Some(
+            Brush::Linear { stops, .. } | Brush::Radial { stops, .. } | Brush::Conic { stops, .. },
+        ) => {
+            for (_, color) in stops {
+                transform(color);
             }
-            polygon(&points)
         }
-        "chevron" => {
-            let x = (w.min(h) * adj("adj", 50_000.)).min(w);
-            polygon(&[
-                [0., 0.],
-                [w - x, 0.],
-                [w, h / 2.],
-                [w - x, h],
-                [0., h],
-                [x, h / 2.],
-            ])
-        }
-        "plus" => {
-            let x = w * adj("adj", 25_000.);
-            let y = h * adj("adj", 25_000.);
-            polygon(&[
-                [x, 0.],
-                [w - x, 0.],
-                [w - x, y],
-                [w, y],
-                [w, h - y],
-                [w - x, h - y],
-                [w - x, h],
-                [x, h],
-                [x, h - y],
-                [0., h - y],
-                [0., y],
-                [x, y],
-            ])
-        }
-        "bentConnector2" => vec![
-            PathCommand::Move([0., 0.]),
-            PathCommand::Line([w, 0.]),
-            PathCommand::Line([w, h]),
-        ],
-        "bentConnector3" => {
-            let x = w * adj("adj1", 50_000.);
-            vec![
-                PathCommand::Move([0., 0.]),
-                PathCommand::Line([x, 0.]),
-                PathCommand::Line([x, h]),
-                PathCommand::Line([w, h]),
-            ]
-        }
-        _ => bail!("unsupported preset geometry: {name}"),
-    })
-}
-
-fn arc(
-    commands: &mut Vec<PathCommand>,
-    current: [f64; 2],
-    rx: f64,
-    ry: f64,
-    start: f64,
-    sweep: f64,
-) -> [f64; 2] {
-    let (start, sweep) = ellipse_sweep(rx, ry, start, sweep);
-    parametric_arc(commands, current, rx, ry, start, sweep)
+        None => {}
+    }
+    Ok(fill)
 }
 
 fn ellipse_sweep(rx: f64, ry: f64, start: f64, sweep: f64) -> (f64, f64) {
@@ -542,7 +371,15 @@ fn guides(node: Node<'_, '_>, w: f64, h: f64) -> Result<BTreeMap<String, f64>> {
                 });
                 ensure!(
                     pending.len() < before,
-                    "unresolved or unsupported geometry guide"
+                    "unresolved or unsupported geometry guide: {} = {}",
+                    pending
+                        .first()
+                        .and_then(|n| n.attribute("name"))
+                        .unwrap_or(""),
+                    pending
+                        .first()
+                        .and_then(|n| n.attribute("fmla"))
+                        .unwrap_or("")
                 );
             }
         }
@@ -555,10 +392,7 @@ fn resolve(value: &str, vars: &BTreeMap<String, f64>) -> Result<f64> {
         .copied()
         .or_else(|| value.parse().ok())
         .context("unknown geometry coordinate")?;
-    ensure!(
-        value.is_finite() && value.abs() <= 1e15,
-        "invalid geometry coordinate"
-    );
+    ensure!(value.is_finite(), "invalid geometry coordinate");
     Ok(value)
 }
 fn formula_value(formula: &str, vars: &BTreeMap<String, f64>) -> Result<f64> {
@@ -596,4 +430,55 @@ fn formula_value(formula: &str, vars: &BTreeMap<String, f64>) -> Result<f64> {
     };
     ensure!(v.is_finite(), "non-finite geometry formula");
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_drawingml_preset_resolves_at_different_aspect_ratios() {
+        let definitions = parse(include_str!("../../../assets/ooxml/preset-shapes.xml")).unwrap();
+        let names: Vec<_> = definitions
+            .root_element()
+            .children()
+            .filter(|n| n.is_element())
+            .map(|n| n.tag_name().name())
+            .collect();
+        assert_eq!(names.len(), 187);
+        for name in names {
+            let xml = format!("<prstGeom prst=\"{name}\"/>");
+            let doc = parse(&xml).unwrap();
+            for (width, height) in [(200., 100.), (100., 200.), (100., 100.)] {
+                let result = shapes(
+                    Some(doc.root_element()),
+                    Rect {
+                        width,
+                        height,
+                        ..Rect::default()
+                    },
+                    Some(Brush::Solid {
+                        color: [100, 150, 200, 127],
+                    }),
+                    None,
+                );
+                let elements =
+                    result.unwrap_or_else(|error| panic!("{name} {width}x{height}: {error:#}"));
+                assert!(!elements.is_empty(), "{name}");
+                for element in elements {
+                    let Element::Shape(shape) = element else {
+                        panic!("{name}")
+                    };
+                    for command in shape.commands {
+                        let points = match command {
+                            PathCommand::Move(p) | PathCommand::Line(p) => vec![p],
+                            PathCommand::Cubic(p) => p.to_vec(),
+                            PathCommand::Close => vec![],
+                        };
+                        assert!(points.iter().flatten().all(|v| v.is_finite()), "{name}");
+                    }
+                }
+            }
+        }
+    }
 }

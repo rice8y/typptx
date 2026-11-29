@@ -255,6 +255,7 @@ pub(super) fn convert(
                 source_line: 0,
                 source_width: None,
                 style: TextStyle {
+                    capitalization: None,
                     highlight: None,
                     rtl: unicode_bidi::BidiInfo::new(content, None)
                         .paragraphs
@@ -319,6 +320,7 @@ pub(super) fn convert(
                 .first()
                 .is_some_and(|p| p.level.is_rtl());
         let mut element = Element::Text(TextBlock {
+            text_rotation: 0.,
             columns: 1,
             column_spacing: 0.,
             fit_to_frame: false,

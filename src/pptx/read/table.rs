@@ -170,6 +170,7 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
             let properties = child(*cell, "tcPr");
             let mut inset = [3.6, 7.2, 3.6, 7.2];
             let mut vertical_alignment = "t".to_string();
+            let mut vertical = None;
             if let Some(p) = properties {
                 if p.children()
                     .any(|n| matches!(n.tag_name().name(), "solidFill" | "gradFill" | "noFill"))
@@ -195,11 +196,13 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                         borders[i] = Some(ctx.theme.stroke(n, None));
                     }
                 }
-                if p.attribute("vert").is_some_and(|v| v != "horz") {
-                    ctx.issue(
+                match p.attribute("vert") {
+                    Some("vert" | "vert270") => vertical = p.attribute("vert").map(str::to_owned),
+                    None | Some("horz") => {}
+                    Some(value) => ctx.issue(
                         "unsupported_pptx_table",
-                        "Vertical table-cell text is unsupported.",
-                    );
+                        format!("Unsupported table-cell text orientation: {value}"),
+                    ),
                 }
             }
             for col in c..c + cs {
@@ -252,6 +255,7 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 table.row_heights[r] = table.row_heights[r].max(minimum);
             }
             table.cells.push(TableCell {
+                vertical,
                 wrap,
                 row: r,
                 column: c,

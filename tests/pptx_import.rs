@@ -1688,7 +1688,7 @@ fn cached_charts_become_native_marks_labels_and_legends() {
 #[test]
 fn charts_without_cached_data_and_unknown_plot_types_stay_diagnosed() {
     for chart in [
-        "<c:scatterChart/>",
+        "<c:bubbleChart/>",
         "<c:barChart><c:ser><c:val><c:numRef><c:f>Sheet1!A1</c:f></c:numRef></c:val></c:ser></c:barChart>",
         "<c:lineChart><c:ser><c:val><c:numLit><c:pt idx=\"1000000000\"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>",
     ] {
@@ -2186,4 +2186,436 @@ fn justified_imported_text_does_not_insert_automatic_hyphens() {
     let p = pptx::read(&fixture(&body, vec![])).unwrap();
     let (back, _) = compile_import(&p);
     assert!(!text(&back).contains('-'), "{}", text(&back));
+}
+
+#[test]
+fn capitalization_preserves_original_text_and_local_overrides() {
+    let body = shape("Mixed Case")
+        .replace("sz=\"1800\"", "sz=\"1800\" cap=\"all\"")
+        .replace("</a:r>", "</a:r><a:r><a:rPr cap=\"none\"/><a:t> Keep Case</a:t></a:r><a:r><a:rPr cap=\"small\"/><a:t> Small Caps</a:t></a:r>");
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    assert!(p.diagnostics.iter().all(|d| d.code == "pptx_font_feature"));
+    assert!(!p.diagnostics.is_empty());
+    let Element::Text(block) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    let runs = &block.paragraphs[0].runs;
+    assert_eq!(runs[0].text, "Mixed Case");
+    assert_eq!(runs[0].style.capitalization.as_deref(), Some("all"));
+    assert_eq!(runs[1].style.capitalization, None);
+    assert_eq!(runs[2].style.capitalization.as_deref(), Some("small"));
+    let reread = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    let Element::Text(block) = &reread.slides[0].elements[0] else {
+        panic!()
+    };
+    assert_eq!(
+        block.paragraphs[0].runs[2].style.capitalization.as_deref(),
+        Some("small")
+    );
+    let (converted, _) = compile_import(&p);
+    assert!(text(&converted).contains("MIXED CASE"));
+    assert!(text(&converted).contains("Keep Case"));
+}
+
+#[test]
+fn independent_text_rotation_keeps_the_shape_and_survives_pptx_serialization() {
+    let body = shape("Rotate text")
+        .replace("<a:bodyPr ", "<a:bodyPr rot=\"5400000\" ")
+        .replace(
+            "<a:noFill/>",
+            "<a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill>",
+        );
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let Element::Shape(shape) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    assert_eq!(shape.bounds.width, 300.);
+    let Element::Text(block) = &p.slides[0].elements[1] else {
+        panic!()
+    };
+    assert_eq!(block.text_rotation, 90.);
+    let reread = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    assert!(
+        elements(&reread)
+            .iter()
+            .any(|e| matches!(e, Element::Text(b) if b.text_rotation == 90.))
+    );
+    let (_, source) = compile_import(&p);
+    assert!(source.contains("rotate(90deg"));
+}
+
+#[test]
+fn rotated_table_cells_remain_native_and_keep_merged_track_dimensions() {
+    let mut p = compile("#table(columns: (120pt, 120pt), rows: (120pt,), [Text], [Other])");
+    let table = p.slides[0]
+        .elements
+        .iter_mut()
+        .find_map(|e| {
+            if let Element::Table(t) = e {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    table.cells[0].vertical = Some("vert".into());
+    table.cells[1].vertical = Some("vert270".into());
+    let imported = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    assert!(
+        imported.diagnostics.is_empty(),
+        "{:?}",
+        imported.diagnostics
+    );
+    let table = elements(&imported)
+        .into_iter()
+        .find_map(|e| {
+            if let Element::Table(t) = e {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(table.cells[0].vertical.as_deref(), Some("vert"));
+    assert_eq!(table.cells[1].vertical.as_deref(), Some("vert270"));
+    rendered_samples(&imported, &[[0, 0]]);
+}
+
+fn scatter_series(xs: &[f64], ys: &[f64]) -> String {
+    let values = |vs: &[f64]| {
+        vs.iter()
+            .enumerate()
+            .map(|(i, v)| format!("<c:pt idx=\"{i}\"><c:v>{v}</c:v></c:pt>"))
+            .collect::<String>()
+    };
+    format!(
+        "<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:spPr><a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></c:spPr><c:xVal><c:numLit>{}</c:numLit></c:xVal><c:yVal><c:numLit>{}</c:numLit></c:yVal></c:ser>",
+        values(xs),
+        values(ys)
+    )
+}
+
+#[test]
+fn scatter_charts_use_numeric_x_spacing_and_logarithmic_y_values() {
+    let chart = format!(
+        "<c:scatterChart><c:scatterStyle val=\"lineMarker\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:scatterChart><c:valAx><c:axId val=\"1\"/><c:scaling><c:min val=\"0\"/><c:max val=\"10\"/></c:scaling><c:axPos val=\"b\"/></c:valAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:logBase val=\"10\"/><c:min val=\"1\"/><c:max val=\"1000\"/></c:scaling><c:axPos val=\"l\"/></c:valAx>",
+        scatter_series(&[0., 1., 10.], &[1., 10., 1000.])
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    assert!(
+        p.diagnostics
+            .iter()
+            .all(|d| !d.code.starts_with("unsupported_")),
+        "{:?}",
+        p.diagnostics
+    );
+    let markers: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Shape(s)
+                if (s.bounds.width - 5.).abs() < 1e-8
+                    && s.commands
+                        .iter()
+                        .any(|c| matches!(c, PathCommand::Cubic(_))) =>
+            {
+                Some(s.bounds)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(markers.len(), 3);
+    assert!(((markers[1].x - markers[0].x) / (markers[2].x - markers[0].x) - 0.1).abs() < 1e-8);
+    assert!(((markers[0].y - markers[1].y) / (markers[0].y - markers[2].y) - 1. / 3.).abs() < 1e-8);
+    assert!(text(&p).contains("1000"));
+    compile_import(&p);
+}
+
+#[test]
+fn scatter_lines_are_clipped_at_axis_limits_without_pinning_points_to_the_edge() {
+    let chart = format!(
+        "<c:scatterChart><c:scatterStyle val=\"line\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:scatterChart><c:valAx><c:axId val=\"1\"/><c:scaling><c:min val=\"0\"/><c:max val=\"10\"/></c:scaling></c:valAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:min val=\"0\"/><c:max val=\"10\"/></c:scaling></c:valAx>",
+        scatter_series(&[-10., 10.], &[0., 10.])
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    let line = elements(&p)
+        .into_iter()
+        .find_map(|e| match e {
+            Element::Shape(s)
+                if s.fill.is_none()
+                    && s.stroke.as_ref().is_some_and(|s| {
+                        s.paint
+                            == (Brush::Solid {
+                                color: [255, 0, 0, 255],
+                            })
+                    }) =>
+            {
+                Some(s)
+            }
+            _ => None,
+        })
+        .unwrap();
+    // Frame (10,20,500,300), plot (45,32,450,243), y intersects at 5.
+    assert!((line.bounds.x - 45.).abs() < 1e-8);
+    assert!(
+        (line.bounds.height - 121.5).abs() < 1e-8,
+        "{:?}",
+        line.bounds
+    );
+    compile_import(&p);
+}
+
+#[test]
+fn area_charts_preserve_stacked_bands_and_gaps() {
+    for grouping in ["standard", "stacked", "percentStacked"] {
+        let chart = format!(
+            "<c:areaChart><c:grouping val=\"{grouping}\"/>{}{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:areaChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx>",
+            chart_series(&[1., 2., 3.]),
+            chart_series(&[2., 3., 4.]).replace("FF0000", "0000FF")
+        );
+        let p = pptx::read(&chart_fixture(&chart)).unwrap();
+        assert!(
+            p.diagnostics
+                .iter()
+                .all(|d| !d.code.starts_with("unsupported_")),
+            "{:?}",
+            p.diagnostics
+        );
+        let areas: Vec<_> = elements(&p)
+            .into_iter()
+            .filter_map(|e| match e {
+                Element::Shape(s) if s.commands.len() == 7 && s.fill.is_some() => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(areas.len(), 2, "{grouping}");
+        if grouping != "standard" {
+            assert!(areas[1].bounds.y < areas[0].bounds.y);
+        }
+        compile_import(&p);
+    }
+}
+
+#[test]
+fn bitmap_color_changes_respect_alpha_matching_and_transparency() {
+    for (effects, expected) in [
+        (
+            "<a:clrChange><a:clrFrom><a:srgbClr val=\"000000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"123456\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>",
+            [[18, 52, 86, 0], [255, 255, 255, 128]],
+        ),
+        (
+            "<a:clrChange><a:clrFrom><a:srgbClr val=\"FFFFFF\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"123456\"/></a:clrTo></a:clrChange>",
+            [[0, 0, 0, 255], [255, 255, 255, 128]],
+        ),
+        (
+            "<a:clrChange useA=\"0\"><a:clrFrom><a:srgbClr val=\"FFFFFF\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"123456\"/></a:clrTo></a:clrChange>",
+            [[0, 0, 0, 255], [18, 52, 86, 128]],
+        ),
+        (
+            "<a:clrRepl><a:srgbClr val=\"123456\"/></a:clrRepl>",
+            [[18, 52, 86, 255], [18, 52, 86, 128]],
+        ),
+    ] {
+        let body=shape("").replace("<a:noFill/>",&format!("<a:blipFill><a:blip r:embed=\"image\">{effects}</a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>"));
+        let bytes = with_image(
+            fixture(
+                &body,
+                vec![(
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("image", "image", "../media/pixel.png")]),
+                )],
+            ),
+            "ppt/media/pixel.png",
+            &sample_png(),
+        );
+        let p = pptx::read(&bytes).unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        let Element::Picture { bytes, .. } = &p.slides[0].elements[0] else {
+            panic!()
+        };
+        let pixels = image::load_from_memory(bytes).unwrap().to_rgba8();
+        assert_eq!(pixels.get_pixel(0, 0).0, expected[0]);
+        assert_eq!(pixels.get_pixel(1, 0).0, expected[1]);
+    }
+}
+
+#[test]
+fn error_bars_keep_fixed_percentage_and_cached_asymmetric_amounts() {
+    for (amount, low, high) in [
+        ("<c:errValType val=\"fixedVal\"/><c:val val=\"2\"/>", 3., 7.),
+        (
+            "<c:errValType val=\"percentage\"/><c:val val=\"20\"/>",
+            4.,
+            6.,
+        ),
+        (
+            "<c:errValType val=\"cust\"/><c:plus><c:numLit><c:pt idx=\"0\"><c:v>3</c:v></c:pt></c:numLit></c:plus><c:minus><c:numLit><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numLit></c:minus>",
+            4.,
+            8.,
+        ),
+    ] {
+        let series=chart_series(&[5.]).replace("</c:ser>",&format!("<c:errBars><c:errBarType val=\"both\"/>{amount}<c:spPr><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:ln></c:spPr></c:errBars></c:ser>"));
+        let chart = format!(
+            "<c:lineChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:min val=\"0\"/><c:max val=\"10\"/></c:scaling></c:valAx>"
+        );
+        let p = pptx::read(&chart_fixture(&chart)).unwrap();
+        assert!(
+            p.diagnostics
+                .iter()
+                .all(|d| !d.code.starts_with("unsupported_")),
+            "{:?}",
+            p.diagnostics
+        );
+        let bars: Vec<_> = elements(&p)
+            .into_iter()
+            .filter_map(|e| match e {
+                Element::Shape(s)
+                    if s.stroke.as_ref().is_some_and(|s| {
+                        s.paint
+                            == Brush::Solid {
+                                color: [0, 255, 0, 255],
+                            }
+                    }) =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 3);
+        assert!((bars[0].bounds.y - (275. - high / 10. * 243.)).abs() < 1e-8);
+        assert!((bars[0].bounds.bottom() - (275. - low / 10. * 243.)).abs() < 1e-8);
+        compile_import(&p);
+    }
+}
+
+#[test]
+fn unsupported_smoothed_curves_and_uncached_error_bars_are_not_silently_replaced() {
+    for extra in [
+        "<c:smooth val=\"1\"/>",
+        "<c:errBars><c:errValType val=\"cust\"/><c:errBarType val=\"plus\"/><c:plus><c:numRef><c:f>Sheet1!A1:A3</c:f></c:numRef></c:plus></c:errBars>",
+    ] {
+        let series = chart_series(&[1., 2., 3.]).replace("</c:ser>", &format!("{extra}</c:ser>"));
+        let chart = format!(
+            "<c:lineChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx>"
+        );
+        let p = pptx::read(&chart_fixture(&chart)).unwrap();
+        assert!(
+            p.diagnostics
+                .iter()
+                .any(|d| d.code == "unsupported_pptx_chart")
+        );
+        if extra.contains("smooth") {
+            assert!(
+                !elements(&p).iter().any(
+                    |e| matches!(e,Element::Shape(s) if s.fill.is_none() && s.stroke.is_some())
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_area_points_split_filled_regions_instead_of_joining_across_the_gap() {
+    let series =
+        chart_series(&[1., 2., 3., 4., 5.]).replace("<c:pt idx=\"2\"><c:v>3</c:v></c:pt>", "");
+    let chart = format!(
+        "<c:areaChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:areaChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx>"
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    let areas: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Shape(s)
+                if s.fill
+                    == Some(Brush::Solid {
+                        color: [255, 0, 0, 255],
+                    })
+                    && s.bounds.width > 10. =>
+            {
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(areas.len(), 2);
+    assert!(areas[0].bounds.right() < areas[1].bounds.x);
+    compile_import(&p);
+}
+
+#[test]
+fn logarithmic_axes_reject_nonpositive_data_and_invalid_bases() {
+    for scaling in ["<c:logBase val=\"1\"/>", "<c:logBase val=\"10\"/>"] {
+        let chart = format!(
+            "<c:lineChart>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:scaling>{scaling}</c:scaling></c:valAx>",
+            chart_series(&[-1., 0., 5.])
+        );
+        let p = pptx::read(&chart_fixture(&chart)).unwrap();
+        assert!(
+            p.diagnostics
+                .iter()
+                .any(|d| d.code.starts_with("unsupported_"))
+        );
+    }
+}
+
+#[test]
+fn logarithmic_scatter_x_rejects_zero_data_even_with_positive_saved_limits() {
+    let chart = format!(
+        "<c:scatterChart>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:scatterChart><c:valAx><c:axId val=\"1\"/><c:scaling><c:logBase val=\"10\"/><c:min val=\"1\"/><c:max val=\"100\"/></c:scaling></c:valAx><c:valAx><c:axId val=\"2\"/></c:valAx>",
+        scatter_series(&[0., 10.], &[1., 2.])
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    assert!(
+        p.diagnostics
+            .iter()
+            .any(|d| d.code.starts_with("unsupported_") && d.message.contains("non-positive"))
+    );
+}
+
+#[test]
+fn logarithmic_auto_range_includes_positive_error_bar_endpoints() {
+    let series=chart_series(&[10.]).replace("</c:ser>","<c:errBars><c:errBarType val=\"both\"/><c:errValType val=\"fixedVal\"/><c:val val=\"9\"/></c:errBars></c:ser>");
+    let chart = format!(
+        "<c:lineChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:logBase val=\"10\"/></c:scaling></c:valAx>"
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    assert!(
+        p.diagnostics
+            .iter()
+            .all(|d| !d.code.starts_with("unsupported_")),
+        "{:?}",
+        p.diagnostics
+    );
+    let labels = elements(&p)
+        .into_iter()
+        .filter_map(|e| {
+            if let Element::Text(b) = e {
+                Some(
+                    b.paragraphs
+                        .iter()
+                        .flat_map(|p| &p.runs)
+                        .map(|r| r.text.as_str())
+                        .collect::<String>(),
+                )
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert!(labels.iter().any(|s| s == "1"));
+    assert!(labels.iter().any(|s| s == "100"));
+    compile_import(&p);
+}
+
+#[test]
+fn closed_bezier_paths_do_not_gain_typst_smoothing_segments() {
+    let body = r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Curve"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:custGeom><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:cubicBezTo><a:pt x="0" y="0"/><a:pt x="0" y="100"/><a:pt x="100" y="100"/></a:cubicBezTo><a:close/></a:path></a:pathLst></a:custGeom><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>"#;
+    let p = pptx::read(&fixture(body, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let colors = rendered_samples(&p, &[[210, 180], [140, 180], [170, 130]]);
+    assert_eq!(
+        colors,
+        vec![[255, 255, 255, 255], [0, 0, 255, 255], [255, 255, 255, 255]]
+    );
 }

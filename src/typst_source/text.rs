@@ -35,11 +35,12 @@ impl Writer {
                 .join("#linebreak()");
             // Resize the font before fitting the width. Scaling the original
             // small glyphs would also magnify the DrawingML outline thickness.
-            return Ok(format!(
+            let body = format!(
                 "#context {{ let natural = box[#set text(top-edge: \"bounds\", bottom-edge: \"bounds\");{measure_glyphs}]; let fit = {}pt / calc.max(measure(natural).height, 0.01pt); let body = box[#set text(top-edge: \"bounds\", bottom-edge: \"bounds\");{glyphs}]; scale(x: {}pt / calc.max(measure(body).width, 0.01pt) * 100%, origin: top + left, reflow: false, body) }}",
                 number(block.bounds.height),
                 number(block.bounds.width)
-            ));
+            );
+            return Ok(rotate_body(body, block.text_rotation));
         }
         if block.columns > 1 {
             content = format!(
@@ -79,7 +80,7 @@ impl Writer {
                 _ => bail!("unsupported vertical text orientation: {vertical}"),
             }
         }
-        Ok(body)
+        Ok(rotate_body(body, block.text_rotation))
     }
 
     pub(super) fn paragraphs(
@@ -214,6 +215,17 @@ impl Writer {
             items.join(",\n    ")
         );
         Ok((index, output))
+    }
+}
+
+fn rotate_body(body: String, angle: f64) -> String {
+    if angle.abs() < 1e-8 {
+        body
+    } else {
+        format!(
+            "#rotate({}deg, origin: center + horizon, reflow: false)[{body}]",
+            number(angle)
+        )
     }
 }
 
@@ -357,6 +369,13 @@ fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
             .collect::<Vec<_>>()
             .join("#linebreak()")
     };
+    if run.math.is_none() {
+        body = match s.capitalization.as_deref() {
+            Some("all") => format!("#upper[{body}]"),
+            Some("small") => format!("#smallcaps[{body}]"),
+            _ => body,
+        };
+    }
     body = format!("#text({})[{body}]", args.join(", "));
     if let Some(highlight) = s.highlight {
         body = format!(

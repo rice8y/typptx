@@ -6,11 +6,16 @@ use anyhow::{Context as _, Result, ensure};
 use roxmltree::Node;
 use std::collections::BTreeMap;
 
+mod axis;
+mod error_bars;
+
 struct Series<'a> {
     node: Node<'a, 'a>,
     name: String,
     categories: Vec<String>,
     values: Vec<Option<f64>>,
+    x_values: Vec<Option<f64>>,
+    errors: Vec<error_bars::ErrorBars>,
     fill: Brush,
     stroke: Option<Stroke>,
 }
@@ -46,17 +51,20 @@ pub(super) fn read(
         ensure!(
             matches!(
                 p.tag_name().name(),
-                "barChart" | "lineChart" | "pieChart" | "doughnutChart" | "radarChart"
+                "barChart"
+                    | "lineChart"
+                    | "pieChart"
+                    | "doughnutChart"
+                    | "radarChart"
+                    | "areaChart"
+                    | "scatterChart"
             ),
             "unsupported chart type: {}",
             p.tag_name().name()
         );
     }
     for n in plot.descendants().filter(|n| n.is_element()) {
-        if matches!(
-            n.tag_name().name(),
-            "logBase" | "trendline" | "errBars" | "multiLvlStrRef"
-        ) {
+        if matches!(n.tag_name().name(), "trendline" | "multiLvlStrRef") {
             ctx.issue(
                 "unsupported_pptx_chart",
                 format!("Chart feature {} is not imported.", n.tag_name().name()),
@@ -68,7 +76,9 @@ pub(super) fn read(
     for p in &plots {
         let mut series = Vec::new();
         for n in children(*p, "ser") {
-            let data = child(n, "val").context("chart series has no values")?;
+            let scatter = p.tag_name().name() == "scatterChart";
+            let data = child(n, if scatter { "yVal" } else { "val" })
+                .context("chart series has no values")?;
             let cached = cache(data)?;
             ensure!(
                 !cached.is_empty(),
@@ -82,7 +92,21 @@ pub(super) fn read(
                 values.iter().flatten().all(|v| v.is_finite()),
                 "non-finite chart values"
             );
-            let mut categories = child(n, "cat")
+            let x_values = if scatter {
+                let source = child(n, "xVal").context("scatter series has no x values")?;
+                let xs = cache(source)?
+                    .into_iter()
+                    .map(|v| v.map(|s| s.parse::<f64>()).transpose())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                ensure!(
+                    !xs.is_empty() && xs.iter().flatten().all(|v| v.is_finite()),
+                    "scatter series requires finite cached x values"
+                );
+                xs
+            } else {
+                Vec::new()
+            };
+            let mut categories = child(n, if scatter { "xVal" } else { "cat" })
                 .map(cache)
                 .transpose()?
                 .unwrap_or_default()
@@ -120,11 +144,14 @@ pub(super) fn read(
                 .and_then(|n| child(n, "ln"))
                 .map(|n| ctx.theme.stroke(n, None))
                 .unwrap_or_else(|| Some(line_style(fill.clone(), 2.25)));
+            let errors = error_bars::ErrorBars::read(ctx, n, *p, &values, &x_values);
             series.push(Series {
                 node: n,
                 name,
                 categories,
                 values,
+                x_values,
+                errors,
                 fill,
                 stroke,
             });
@@ -259,10 +286,27 @@ pub(super) fn read(
             .filter_map(|n| axes.get(n.attribute("val").unwrap_or("")))
             .copied()
             .collect();
-        let value_axis = own_axes
-            .iter()
-            .find(|n| n.tag_name().name() == "valAx")
-            .copied();
+        let scatter = kind.tag_name().name() == "scatterChart";
+        let area_chart = kind.tag_name().name() == "areaChart";
+        let x_axis = if scatter {
+            own_axes.first().copied()
+        } else {
+            None
+        };
+        let value_axis = if scatter {
+            own_axes.get(1).copied()
+        } else {
+            own_axes
+                .iter()
+                .find(|n| n.tag_name().name() == "valAx")
+                .copied()
+        };
+        if scatter {
+            ensure!(
+                x_axis.is_some() && value_axis.is_some(),
+                "scatter chart requires x and y axes"
+            );
+        }
         let cat_axis = own_axes
             .iter()
             .find(|n| n.tag_name().name() != "valAx")
@@ -295,38 +339,53 @@ pub(super) fn read(
                 high = high.max(b);
             }
         }
-        if high == low {
-            high = low + 1.;
+        if value_axis
+            .and_then(|a| child(a, "scaling"))
+            .and_then(|s| child(s, "logBase"))
+            .is_some()
+        {
+            let mut values = Vec::new();
+            for (plot, series) in &groups {
+                if *plot != *kind && !value_axis.is_some_and(|a| shares_axis(*plot, a)) {
+                    continue;
+                }
+                ensure!(
+                    !matches!(
+                        val(*plot, "grouping", "standard"),
+                        "stacked" | "percentStacked"
+                    ) && plot.tag_name().name() != "radarChart",
+                    "stacked/radar logarithmic charts are unsupported"
+                );
+                let horizontal =
+                    plot.tag_name().name() == "barChart" && val(*plot, "barDir", "col") == "bar";
+                for series in series {
+                    values.extend(axis_data(series, false, horizontal, true)?);
+                }
+            }
+            low = values.iter().copied().fold(f64::INFINITY, f64::min);
+            high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         }
-        let scaling = value_axis.and_then(|n| child(n, "scaling"));
-        let minimum = scaling
-            .and_then(|n| child(n, "min"))
-            .map(|n| number(n, "val", low));
-        let maximum = scaling
-            .and_then(|n| child(n, "max"))
-            .map(|n| number(n, "val", high));
-        low = minimum.unwrap_or(low);
-        high = maximum.unwrap_or(high);
-        let step = value_axis
-            .map(|n| {
-                value(
-                    n,
-                    "majorUnit",
-                    nice_step((high - low).max(f64::EPSILON) / 5.),
-                )
-            })
-            .unwrap_or_else(|| nice_step((high - low).max(f64::EPSILON) / 5.));
-        ensure!(step > 0. && step.is_finite(), "invalid chart axis step");
-        low = minimum.unwrap_or((low / step).floor() * step);
-        high = maximum.unwrap_or((high / step).ceil() * step);
-        if high == low {
-            high = low + step;
-        }
-        ensure!(
-            high > low && (high - low) / step <= 1000.,
-            "invalid or excessive chart axis range"
-        );
-        let reversed = scaling.is_some_and(|n| val(n, "orientation", "minMax") == "maxMin");
+        let scale = axis::Scale::new(value_axis, low, high)?;
+        let x_scale = if scatter {
+            let logarithmic = x_axis
+                .and_then(|a| child(a, "scaling"))
+                .and_then(|s| child(s, "logBase"))
+                .is_some();
+            let mut values = Vec::new();
+            for (plot, series) in &groups {
+                if *plot == *kind || x_axis.is_some_and(|a| shares_axis(*plot, a)) {
+                    for series in series {
+                        values.extend(axis_data(series, true, true, logarithmic)?);
+                    }
+                }
+            }
+            ensure!(!values.is_empty(), "scatter chart has no x data");
+            let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            Some(axis::Scale::new(x_axis, min, max)?)
+        } else {
+            None
+        };
         let cat_reversed = cat_axis
             .and_then(|n| child(n, "scaling"))
             .is_some_and(|n| val(n, "orientation", "minMax") == "maxMin");
@@ -335,8 +394,7 @@ pub(super) fn read(
         let radar = kind.tag_name().name() == "radarChart";
         let categories = &series[0].categories;
         let coord = |v: f64| {
-            let f = ((v - low) / (high - low)).clamp(0., 1.);
-            let f = if reversed { 1. - f } else { f };
+            let f = scale.fraction(v).clamp(0., 1.);
             if horizontal {
                 area.x + f * area.width
             } else {
@@ -344,7 +402,15 @@ pub(super) fn read(
             }
         };
         if radar {
-            draw_radar(ctx, &mut out, *kind, series, area, high.max(1.), &base)?;
+            draw_radar(
+                ctx,
+                &mut out,
+                *kind,
+                series,
+                area,
+                scale.high.max(1.),
+                &base,
+            )?;
             continue;
         }
         if let Some(axis) = value_axis
@@ -365,8 +431,7 @@ pub(super) fn read(
                         0.75,
                     )
                 });
-            let mut v = low;
-            while v <= high + step * 1e-6 {
+            for &v in &scale.ticks {
                 let c = coord(v);
                 if grid.is_some() {
                     polyline(
@@ -419,13 +484,23 @@ pub(super) fn read(
                         },
                     );
                 }
-                v += step;
             }
+        }
+        if let (Some(axis), Some(xs)) = (x_axis, &x_scale)
+            && drawn_axes.insert(val(axis, "axId", ""))
+            && !flag(axis, "delete", false)
+        {
+            draw_x_axis(ctx, &mut out, axis, xs, area, &base)?;
         }
         let cat_position = |i: usize| {
             let i = if cat_reversed { n - 1 - i } else { i };
             if horizontal {
                 area.y + (i as f64 + 0.5) / n as f64 * area.height
+            } else if area_chart
+                && n > 1
+                && value_axis.is_none_or(|a| val(a, "crossBetween", "midCat") != "between")
+            {
+                area.x + i as f64 / (n - 1) as f64 * area.width
             } else {
                 area.x + (i as f64 + 0.5) / n as f64 * area.width
             }
@@ -485,21 +560,43 @@ pub(super) fn read(
         let gap = value(*kind, "gapWidth", 150.) / 100.;
         let mut positives = vec![0.; n];
         let mut negatives = vec![0.; n];
+        let mut annotations = Vec::new();
         for (si, s) in series.iter().enumerate() {
             let mut points = Vec::new();
+            let mut bottom = Vec::new();
+            let style = val(*kind, "scatterStyle", "marker");
+            let smoothed = (scatter && style.starts_with("smooth"))
+                || flag(s.node, "smooth", flag(*kind, "smooth", false));
+            if smoothed {
+                ctx.issue("unsupported_pptx_chart", "Smoothed chart interpolation is unsupported; the curve is omitted and cached points/markers are retained.");
+            }
+            let connected = !smoothed && (!scatter || matches!(style, "line" | "lineMarker"));
             for (i, v) in s.values.iter().enumerate() {
-                let Some(mut v) = *v else {
-                    if points.len() > 1 {
-                        polyline(
-                            &mut out,
-                            std::mem::take(&mut points),
-                            None,
-                            s.stroke.clone(),
-                            false,
-                        );
+                let v = if val(chart, "dispBlanksAs", "gap") == "zero" {
+                    Some(v.unwrap_or(0.))
+                } else {
+                    *v
+                };
+                let pair = v.and_then(|v| {
+                    if scatter {
+                        s.x_values.get(i).copied().flatten().map(|x| (x, v))
                     } else {
-                        points.clear();
+                        Some((0., v))
                     }
+                });
+                let Some((x, mut v)) = pair else {
+                    if val(chart, "dispBlanksAs", "gap") == "span" {
+                        continue;
+                    }
+                    draw_series_path(
+                        &mut out,
+                        &mut points,
+                        &mut bottom,
+                        s,
+                        area_chart,
+                        connected,
+                        area,
+                    );
                     continue;
                 };
                 if percent {
@@ -523,8 +620,11 @@ pub(super) fn read(
                     0.
                 };
                 let top = base_value + v;
-                let cp = cat_position(i);
-                let at = if horizontal {
+                let cp = x_scale.as_ref().map_or_else(
+                    || cat_position(i),
+                    |xs| area.x + xs.fraction(x) * area.width,
+                );
+                let mut at = if horizontal {
                     [coord(top), cp]
                 } else {
                     [cp, coord(top)]
@@ -543,6 +643,11 @@ pub(super) fn read(
                         (si as f64 - (series.len() - 1) as f64 / 2.) * width
                     };
                     let c = cp + offset;
+                    if horizontal {
+                        at[1] = c;
+                    } else {
+                        at[0] = c;
+                    }
                     let a = coord(base_value);
                     let b = coord(top);
                     let rect = if horizontal {
@@ -569,15 +674,49 @@ pub(super) fn read(
                             .and_then(|p| ctx.theme.stroke(p, None)),
                     );
                 } else {
+                    let at = if !horizontal {
+                        [cp, area.bottom() - scale.fraction(top) * area.height]
+                    } else {
+                        at
+                    };
                     points.push(at);
-                    marker(ctx, &mut out, s, i, at)?;
+                    if area_chart {
+                        bottom.push([cp, coord(base_value)]);
+                    }
+                    if !area_chart
+                        && scale.contains(top)
+                        && x_scale.as_ref().is_none_or(|xs| xs.contains(x))
+                    {
+                        let default_marker =
+                            scatter && matches!(style, "marker" | "lineMarker" | "smoothMarker");
+                        marker_with_default(ctx, &mut annotations, s, i, at, default_marker)?;
+                    }
                 }
-                data_label(ctx, &mut out, *kind, s, i, at, v, 1., &base)?;
+                for errors in &s.errors {
+                    let (error_scale, center) = if scatter && errors.x {
+                        (x_scale.as_ref().unwrap(), x)
+                    } else {
+                        (&scale, top)
+                    };
+                    errors.draw(&mut annotations, i, center, at, error_scale, area);
+                }
+                if scale.contains(top) && x_scale.as_ref().is_none_or(|xs| xs.contains(x)) {
+                    data_label(ctx, &mut annotations, *kind, s, i, at, v, 1., &base)?;
+                }
             }
-            if kind.tag_name().name() == "lineChart" && points.len() > 1 {
-                polyline(&mut out, points, None, s.stroke.clone(), false);
+            if kind.tag_name().name() != "barChart" {
+                draw_series_path(
+                    &mut out,
+                    &mut points,
+                    &mut bottom,
+                    s,
+                    area_chart,
+                    connected,
+                    area,
+                );
             }
         }
+        out.extend(annotations);
     }
     if let Some(legend) = legend {
         let style = text_style(ctx, legend, &base)?;
@@ -795,6 +934,188 @@ fn polyline(
         stroke,
     }));
 }
+
+fn draw_x_axis(
+    ctx: &mut Context<'_>,
+    out: &mut Vec<Element>,
+    node: Node<'_, '_>,
+    scale: &axis::Scale,
+    area: Rect,
+    base: &TextStyle,
+) -> Result<()> {
+    let style = text_style(ctx, node, base)?;
+    let grid = child(node, "majorGridlines");
+    let line = |node| {
+        child(node, "spPr")
+            .and_then(|p| child(p, "ln"))
+            .and_then(|p| ctx.theme.stroke(p, None))
+    };
+    for &v in &scale.ticks {
+        let x = area.x + scale.fraction(v) * area.width;
+        if let Some(grid) = grid {
+            polyline(
+                out,
+                vec![[x, area.y], [x, area.bottom()]],
+                None,
+                Some(line(grid).unwrap_or_else(|| {
+                    line_style(
+                        Brush::Solid {
+                            color: [217, 217, 217, 255],
+                        },
+                        0.75,
+                    )
+                })),
+                false,
+            );
+        }
+        if val(node, "tickLblPos", "nextTo") != "none" {
+            label(
+                out,
+                &ctx.source,
+                Rect {
+                    x: x - 25.,
+                    y: if val(node, "axPos", "b") == "t" {
+                        area.y - 22.
+                    } else {
+                        area.bottom() + 4.
+                    },
+                    width: 50.,
+                    height: 18.,
+                },
+                &numeric(v, false),
+                &style,
+                "ctr",
+            );
+        }
+    }
+    if let Some(stroke) = line(node) {
+        let y = if val(node, "axPos", "b") == "t" {
+            area.y
+        } else {
+            area.bottom()
+        };
+        polyline(
+            out,
+            vec![[area.x, y], [area.right(), y]],
+            None,
+            Some(stroke),
+            false,
+        );
+    }
+    Ok(())
+}
+
+fn draw_series_path(
+    out: &mut Vec<Element>,
+    points: &mut Vec<[f64; 2]>,
+    bottom: &mut Vec<[f64; 2]>,
+    series: &Series<'_>,
+    area_chart: bool,
+    connected: bool,
+    area: Rect,
+) {
+    let mut top = std::mem::take(points);
+    if area_chart {
+        top.extend(std::mem::take(bottom).into_iter().rev());
+        polyline(
+            out,
+            clip_polygon(top, area),
+            Some(series.fill.clone()),
+            series.stroke.clone(),
+            true,
+        );
+    } else if connected {
+        let mut run = Vec::new();
+        for pair in top.windows(2) {
+            if let Some([a, b]) = clip_segment(pair[0], pair[1], area) {
+                if run.last().is_some_and(|last: &[f64; 2]| {
+                    (last[0] - a[0]).abs() > 1e-8 || (last[1] - a[1]).abs() > 1e-8
+                }) {
+                    polyline(
+                        out,
+                        std::mem::take(&mut run),
+                        None,
+                        series.stroke.clone(),
+                        false,
+                    );
+                }
+                if run.is_empty() {
+                    run.push(a);
+                }
+                run.push(b);
+            } else {
+                polyline(
+                    out,
+                    std::mem::take(&mut run),
+                    None,
+                    series.stroke.clone(),
+                    false,
+                );
+            }
+        }
+        polyline(out, run, None, series.stroke.clone(), false);
+    }
+}
+
+fn clip_segment(a: [f64; 2], b: [f64; 2], r: Rect) -> Option<[[f64; 2]; 2]> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
+    for (p, q) in [
+        (-d[0], a[0] - r.x),
+        (d[0], r.right() - a[0]),
+        (-d[1], a[1] - r.y),
+        (d[1], r.bottom() - a[1]),
+    ] {
+        if p == 0. {
+            if q < 0. {
+                return None;
+            }
+        } else if p < 0. {
+            enter = enter.max(q / p);
+        } else {
+            exit = exit.min(q / p);
+        }
+        if enter > exit {
+            return None;
+        }
+    }
+    Some([
+        [a[0] + enter * d[0], a[1] + enter * d[1]],
+        [a[0] + exit * d[0], a[1] + exit * d[1]],
+    ])
+}
+
+fn clip_polygon(mut points: Vec<[f64; 2]>, r: Rect) -> Vec<[f64; 2]> {
+    for (axis, edge, lower) in [
+        (0, r.x, true),
+        (0, r.right(), false),
+        (1, r.y, true),
+        (1, r.bottom(), false),
+    ] {
+        let input = std::mem::take(&mut points);
+        let Some(mut a) = input.last().copied() else {
+            break;
+        };
+        let inside = |p: [f64; 2]| {
+            if lower {
+                p[axis] >= edge
+            } else {
+                p[axis] <= edge
+            }
+        };
+        for b in input {
+            if inside(a) != inside(b) {
+                let t = (edge - a[axis]) / (b[axis] - a[axis]);
+                points.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+            if inside(b) {
+                points.push(b);
+            }
+            a = b;
+        }
+    }
+    points
+}
 fn text_style(ctx: &mut Context<'_>, n: Node<'_, '_>, base: &TextStyle) -> Result<TextStyle> {
     if let Some(tx) = child(n, "txPr") {
         Ok(text::paragraphs(ctx, tx, &[], Some(base.clone()))?
@@ -845,6 +1166,7 @@ fn label(
         break_latin: false,
     };
     out.push(Element::Text(TextBlock {
+        text_rotation: 0.,
         inset: [0.; 4],
         vertical_alignment: Some("t".into()),
         mirror_x: false,
@@ -861,6 +1183,40 @@ fn label(
         wrap: true,
     }));
 }
+fn axis_data(
+    s: &Series<'_>,
+    x_values: bool,
+    direction_x: bool,
+    logarithmic: bool,
+) -> Result<Vec<f64>> {
+    let data = if x_values { &s.x_values } else { &s.values };
+    let mut values = Vec::new();
+    for (i, value) in data.iter().enumerate() {
+        let Some(value) = *value else {
+            continue;
+        };
+        if x_values && s.values.get(i).copied().flatten().is_none() {
+            continue;
+        }
+        ensure!(
+            !logarithmic || value > 0.,
+            "non-positive values on a logarithmic chart axis are unsupported"
+        );
+        values.push(value);
+        for errors in &s.errors {
+            if errors.x == direction_x {
+                values.extend(
+                    errors
+                        .range(i, value)
+                        .into_iter()
+                        .filter(|v| !logarithmic || *v > 0.),
+                );
+            }
+        }
+    }
+    Ok(values)
+}
+
 fn data_range(kind: Node<'_, '_>, series: &[Series<'_>]) -> (f64, f64) {
     let grouping = val(kind, "grouping", "standard");
     let stacked = matches!(grouping, "stacked" | "percentStacked");
@@ -868,16 +1224,31 @@ fn data_range(kind: Node<'_, '_>, series: &[Series<'_>]) -> (f64, f64) {
     let (mut low, mut high) = (0.0_f64, 0.0_f64);
     for i in 0..n {
         let (mut positive, mut negative) = (0.0_f64, 0.0_f64);
-        for v in series
-            .iter()
-            .filter_map(|s| s.values.get(i).copied().flatten())
-        {
-            if stacked {
-                positive += v.max(0.);
-                negative += v.min(0.);
+        for s in series {
+            let Some(v) = s.values.get(i).copied().flatten() else {
+                continue;
+            };
+            let top = if stacked {
+                if v >= 0. {
+                    positive += v;
+                    positive
+                } else {
+                    negative += v;
+                    negative
+                }
             } else {
-                high = high.max(v);
-                low = low.min(v);
+                v
+            };
+            high = high.max(top);
+            low = low.min(top);
+            let horizontal =
+                kind.tag_name().name() == "barChart" && val(kind, "barDir", "col") == "bar";
+            for errors in &s.errors {
+                if errors.x == horizontal {
+                    let [a, b] = errors.range(i, top);
+                    low = low.min(a);
+                    high = high.max(b);
+                }
             }
         }
         if stacked {
@@ -916,14 +1287,28 @@ fn marker(
     _index: usize,
     at: [f64; 2],
 ) -> Result<()> {
-    let Some(m) = child(s.node, "marker") else {
-        return Ok(());
-    };
-    let symbol = val(m, "symbol", "none");
+    marker_with_default(ctx, out, s, _index, at, false)
+}
+
+fn marker_with_default(
+    ctx: &Context<'_>,
+    out: &mut Vec<Element>,
+    s: &Series<'_>,
+    index: usize,
+    at: [f64; 2],
+    default: bool,
+) -> Result<()> {
+    let m = children(s.node, "dPt")
+        .find(|p| value(*p, "idx", -1.) == index as f64)
+        .and_then(|p| child(p, "marker"))
+        .or_else(|| child(s.node, "marker"));
+    let symbol = m.map_or(if default { "circle" } else { "none" }, |m| {
+        val(m, "symbol", "circle")
+    });
     if symbol == "none" {
         return Ok(());
     }
-    let size = value(m, "size", 5.).clamp(2., 72.);
+    let size = m.map_or(5., |m| value(m, "size", 5.)).clamp(2., 72.);
     let shape = match symbol {
         "circle" => "ellipse",
         "diamond" => "diamond",
@@ -932,8 +1317,11 @@ fn marker(
     };
     let xml = format!("<prstGeom prst=\"{shape}\"/>");
     let doc = parse(&xml)?;
-    let fill = fill(ctx, m).unwrap_or_else(|| s.fill.clone());
-    let stroke = child(m, "spPr")
+    let fill = m
+        .and_then(|m| fill(ctx, m))
+        .unwrap_or_else(|| s.fill.clone());
+    let stroke = m
+        .and_then(|m| child(m, "spPr"))
         .and_then(|n| child(n, "ln"))
         .and_then(|n| ctx.theme.stroke(n, None));
     out.extend(geometry::shapes(
