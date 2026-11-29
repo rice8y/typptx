@@ -27,7 +27,7 @@ fn import(body: &str) -> Presentation {
 fn bundle(p: &Presentation, format: typst_source::SlidePackage) -> typst_source::SourceBundle {
     typst_source::write_with_options(
         p,
-        "deck.assets",
+        "assets",
         &typst_source::Options {
             slide_package: format,
             ..Default::default()
@@ -148,7 +148,7 @@ fn two_columns_keep_independent_flow_and_shared_typography() {
     let theme = b
         .assets
         .iter_mut()
-        .find(|a| a.path == "deck.theme.typ")
+        .find(|a| a.path == "theme/typography.typ")
         .unwrap();
     let source = String::from_utf8(theme.bytes.clone()).unwrap();
     theme.bytes = source

@@ -37,7 +37,7 @@ fn compile_import_with(
 ) -> (Presentation, String) {
     let bundle = typst_source::write_with_options(
         p,
-        "deck.assets",
+        "assets",
         &typst_source::Options {
             slide_package,
             layout: typst_source::LayoutMode::Fixed,
@@ -52,8 +52,7 @@ fn compile_import_with(
     }
     let path = dir.path().join("deck.typ");
     fs::write(&path, &bundle.source).unwrap();
-    let world =
-        CompilerWorld::new(&path, None, &[dir.path().join("deck.assets/fonts")], &[]).unwrap();
+    let world = CompilerWorld::new(&path, None, &[dir.path().join("assets/fonts")], &[]).unwrap();
     let document = world
         .compile()
         .unwrap_or_else(|error| panic!("{error:#}\n\n{}", bundle.source))
@@ -253,6 +252,21 @@ fn cli_detects_pptx_and_preserves_existing_outputs_on_unsupported_objects() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(dir.path().join("input.typ").exists());
+    for file in [
+        "theme/theme.typ",
+        "theme/typography.typ",
+        "theme/layouts.typ",
+    ] {
+        assert!(dir.path().join(file).exists());
+    }
+    assert_eq!(
+        fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_file() && e.path().extension().is_some_and(|ext| ext == "typ"))
+            .count(),
+        1
+    );
     let chart = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"3\" name=\"Chart\"/></p:nvGraphicFramePr><p:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"1270000\"/></p:xfrm><a:graphic><a:graphicData uri=\"unsupported-chart\"/></a:graphic></p:graphicFrame>";
     fs::write(&input, fixture(chart, vec![])).unwrap();
     let output = dir.path().join("existing.typ");
@@ -405,11 +419,11 @@ fn placeholders_inherit_geometry_fonts_and_theme_colors_without_template_text() 
     let (back, source) = compile_import(&p);
     assert_eq!(text(&back).matches("Master label").count(), 1);
     assert!(source.contains("layout: layout-1"));
-    let bundle = typst_source::write(&p, "deck.assets").unwrap();
+    let bundle = typst_source::write(&p, "assets").unwrap();
     let theme = bundle
         .assets
         .iter()
-        .find(|a| a.path == "deck.theme.typ")
+        .find(|a| a.path == "theme/layouts.typ")
         .unwrap();
     assert!(String::from_utf8_lossy(&theme.bytes).contains("background: ["));
 }
@@ -448,7 +462,7 @@ fn pictures_keep_original_bytes_in_generated_assets() {
     let world = CompilerWorld::new(&path, None, &[], &[]).unwrap();
     let p = lower::convert(&world.compile().unwrap().0).unwrap();
     let (imported, back, _) = roundtrip(&p);
-    let bundle = typst_source::write(&imported, "media.assets").unwrap();
+    let bundle = typst_source::write(&imported, "media").unwrap();
     let original = fs::read(image).unwrap();
     assert!(bundle.assets.iter().any(|a| a.bytes == original));
     assert!(
@@ -547,12 +561,12 @@ fn shared_custom_theme_and_slide_links_survive() {
         "#set page(background: place(top + left)[#rect(width: 720pt, height: 5pt, fill: blue)])\n#link(<destination>)[Next slide]\n#pagebreak()\nSecond slide <destination>",
     );
     let imported = pptx::read(&pptx::write(&original).unwrap()).unwrap();
-    let bundle = typst_source::write(&imported, "deck.assets").unwrap();
+    let bundle = typst_source::write(&imported, "assets").unwrap();
     let theme = String::from_utf8(
         bundle
             .assets
             .iter()
-            .find(|a| a.path == "deck.theme.typ")
+            .find(|a| a.path == "theme/layouts.typ")
             .unwrap()
             .bytes
             .clone(),
@@ -595,7 +609,8 @@ fn conflicting_theme_and_report_paths_leave_existing_files_intact() {
     let input = dir.path().join("deck.pptx");
     fs::write(&input, fixture(&shape("Hello"), vec![])).unwrap();
     let output = dir.path().join("deck.typ");
-    let theme = dir.path().join("deck.theme.typ");
+    let theme = dir.path().join("theme/theme.typ");
+    fs::create_dir_all(theme.parent().unwrap()).unwrap();
     fs::write(&output, "existing source").unwrap();
     fs::write(&theme, "existing theme").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
@@ -608,6 +623,101 @@ fn conflicting_theme_and_report_paths_leave_existing_files_intact() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("distinct"));
     assert_eq!(fs::read_to_string(output).unwrap(), "existing source");
     assert_eq!(fs::read_to_string(theme).unwrap(), "existing theme");
+}
+
+#[test]
+fn nested_theme_assets_resolve_from_both_modules_and_remain_relocatable() {
+    let mut p = compile("Relocatable bundle");
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([12, 145, 211, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    let picture = |x, y| Element::Picture {
+        bounds: Rect {
+            x,
+            y,
+            width: 80.,
+            height: 40.,
+        },
+        clip: None,
+        extension: "png".into(),
+        bytes: bytes.clone(),
+        svg: None,
+        alt: None,
+    };
+    p.slides[0].elements.insert(0, picture(0., 0.));
+    p.slides[0].elements.push(picture(400., 150.));
+    p.slides[0].page_style = Some(PageStyle {
+        source_slide: 1,
+        decorations: vec![0],
+    });
+    let bundle = typst_source::write(&p, "assets/media folder").unwrap();
+    assert_eq!(bundle.assets.iter().filter(|a| a.bytes == bytes).count(), 1);
+    for file in [
+        "theme/theme.typ",
+        "theme/typography.typ",
+        "theme/layouts.typ",
+    ] {
+        assert!(bundle.assets.iter().any(|a| a.path == file));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    fs::create_dir(&original).unwrap();
+    fs::write(original.join("slides.typ"), &bundle.source).unwrap();
+    for a in &bundle.assets {
+        let path = original.join(&a.path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, &a.bytes).unwrap();
+    }
+    let moved = dir.path().join("moved project");
+    fs::rename(original, &moved).unwrap();
+    let world = CompilerWorld::new(
+        &moved.join("slides.typ"),
+        None,
+        &[moved.join("assets/media folder/fonts")],
+        &[],
+    )
+    .unwrap();
+    let back = lower::convert(&world.compile().unwrap().0).unwrap();
+    assert_eq!(
+        elements(&back)
+            .iter()
+            .filter(|e| matches!(e, Element::Picture { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(
+        fs::read_dir(&moved)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_file())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn output_files_cannot_replace_generated_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.pptx");
+    fs::write(&input, fixture(&shape("Hello"), vec![])).unwrap();
+    let output = dir.path().join("slides.typ");
+    let report = dir.path().join("theme");
+    fs::write(&output, "existing source").unwrap();
+    fs::write(&report, "existing report").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .arg("--report")
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("distinct"));
+    assert_eq!(fs::read_to_string(output).unwrap(), "existing source");
+    assert_eq!(fs::read_to_string(report).unwrap(), "existing report");
 }
 
 #[test]
@@ -647,7 +757,7 @@ fn rectangular_custom_picture_masks_keep_original_media_and_crop() {
                 .any(|e| matches!(e, Element::Picture { clip: Some(_), .. }))
         );
     }
-    let bundle = typst_source::write(&imported, "deck.assets").unwrap();
+    let bundle = typst_source::write(&imported, "assets").unwrap();
     assert!(
         bundle
             .assets

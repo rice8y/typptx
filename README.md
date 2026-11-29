@@ -60,9 +60,20 @@ See `typptx --help` for all options.
 
 ### PowerPoint to Typst
 
-Importing `slides.pptx` creates `slides.typ`, `slides.theme.typ`, and any required assets in `slides.assets/`. Keep these files together. The default **Touying 0.8.0** theme reuses backgrounds and decorations from the PowerPoint masters and layouts.
+Importing `slides.pptx` creates:
 
-Use `--typst-format plain` for standalone Typst pages. Load extracted fonts with `--font-path slides.assets/fonts` when compiling.
+```text
+slides.typ
+theme/
+  theme.typ
+  typography.typ
+  layouts.typ
+assets/         # images and fonts, when needed
+```
+
+Edit `theme/typography.typ` to change fonts, sizes, and spacing.
+
+The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
 
 PPTX import reads EMF/WMF and TIFF pictures, text highlights and columns, capitalization and font-supported small caps, rotated text and table cells, plain WordArt, and editable embedded EOT fonts (including MTX compression). The 187 DrawingML preset geometries retain their adjustment guides and paths. Bitmap color replacement includes transparent colors.
 

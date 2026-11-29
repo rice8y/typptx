@@ -230,13 +230,9 @@ fn import_pptx(args: Args) -> Result<()> {
             "PPTX contains unsupported objects; see --report, or explicitly omit them with --skip-unsupported; no Typst was written"
         );
     }
-    let stem = output
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("output filename must be valid UTF-8")?;
     let bundle = typst_source::write_with_options(
         &presentation,
-        &format!("{stem}.assets"),
+        "assets",
         &typst_source::Options {
             slide_package: args.typst_format.unwrap_or_default(),
             layout: args.typst_layout.unwrap_or_default(),
@@ -287,7 +283,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn validate_destinations(input: &Path, destinations: &[PathBuf]) -> Result<()> {
     let input = input.canonicalize()?;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::<PathBuf>::new();
     for path in destinations {
         let resolved = resolved_path(path)?;
         ensure!(
@@ -296,10 +292,17 @@ fn validate_destinations(input: &Path, destinations: &[PathBuf]) -> Result<()> {
             path.display()
         );
         ensure!(
-            seen.insert(resolved),
-            "output paths must be distinct: {}",
+            !resolved.starts_with(&input) && !resolved.is_dir(),
+            "output needs a file path with directory parents: {}",
             path.display()
         );
+        ensure!(
+            seen.iter()
+                .all(|other| !resolved.starts_with(other) && !other.starts_with(&resolved)),
+            "output paths must be distinct, non-nested files: {}",
+            path.display()
+        );
+        seen.insert(resolved);
     }
     Ok(())
 }

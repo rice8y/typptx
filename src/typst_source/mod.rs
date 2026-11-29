@@ -43,7 +43,8 @@ pub struct SourceBundle {
     pub assets: Vec<Asset>,
 }
 
-/// Generate source without writing files. The asset directory must be relative.
+/// Generate source without writing files. Media use the relative asset directory;
+/// Touying theme modules are emitted under `theme/`.
 pub fn write(presentation: &Presentation, asset_directory: &str) -> Result<SourceBundle> {
     write_with_options(presentation, asset_directory, &Options::default())
 }
@@ -69,6 +70,7 @@ pub fn write_with_options(
     let mut writer = Writer {
         assets: Vec::new(),
         directory: asset_directory.into(),
+        in_theme: false,
         reflow: (options.layout == LayoutMode::Reflow).then(|| reflow::Theme::new(presentation)),
     };
     let mut source = String::from(
@@ -192,10 +194,20 @@ pub fn write_with_options(
 struct Writer {
     assets: Vec<Asset>,
     directory: String,
+    /// Image paths are relative to the Typst file containing the image call.
+    in_theme: bool,
     reflow: Option<reflow::Theme>,
 }
 
 impl Writer {
+    fn asset_reference(&self, path: &str) -> String {
+        if self.in_theme {
+            format!("../{path}")
+        } else {
+            path.into()
+        }
+    }
+
     fn asset(&mut self, extension: &str, bytes: &[u8]) -> Result<String> {
         let extension = extension.to_ascii_lowercase();
         ensure!(
@@ -210,7 +222,7 @@ impl Writer {
             .iter()
             .find(|a| a.path.ends_with(&format!(".{extension}")) && a.bytes == bytes)
         {
-            return Ok(asset.path.clone());
+            return Ok(self.asset_reference(&asset.path));
         }
         let path = format!(
             "{}/image-{:03}.{extension}",
@@ -221,7 +233,7 @@ impl Writer {
             path: path.clone(),
             bytes: bytes.to_vec(),
         });
-        Ok(path)
+        Ok(self.asset_reference(&path))
     }
 
     fn element(&mut self, element: &Element, origin: [f64; 2]) -> Result<String> {
