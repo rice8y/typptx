@@ -315,6 +315,10 @@ pub struct ParagraphLine {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TextBlock {
+    /// Original PowerPoint placeholder role, before resolving it to text/list.
+    /// This is evidence for reconstruction, not a request to preserve line layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
     /// Independent clockwise text-body rotation in degrees (DrawingML).
     #[serde(default)]
     pub text_rotation: f64,

@@ -1166,6 +1166,7 @@ fn label(
         break_latin: false,
     };
     out.push(Element::Text(TextBlock {
+        placeholder: None,
         text_rotation: 0.,
         inset: [0.; 4],
         vertical_alignment: Some("t".into()),

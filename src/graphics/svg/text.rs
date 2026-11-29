@@ -320,6 +320,7 @@ pub(super) fn convert(
                 .first()
                 .is_some_and(|p| p.level.is_rtl());
         let mut element = Element::Text(TextBlock {
+            placeholder: None,
             text_rotation: 0.,
             columns: 1,
             column_spacing: 0.,

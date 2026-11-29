@@ -143,6 +143,7 @@ pub(super) fn block<'a>(
     );
     let paragraphs =
         paragraphs_with_reduction(ctx, body, &styles, Some(base), line_space_reduction)?;
+    let placeholder = (role != "other").then(|| role.to_owned());
     let role = if paragraphs.iter().any(|p| p.bullet.is_some()) {
         "list"
     } else if matches!(role, "title" | "ctrTitle") {
@@ -151,6 +152,7 @@ pub(super) fn block<'a>(
         "text"
     };
     Ok(TextBlock {
+        placeholder,
         text_rotation,
         columns,
         column_spacing,

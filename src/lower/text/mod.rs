@@ -85,6 +85,7 @@ pub(super) fn native_fragment(capture: &Capture, page: usize, ids: &[usize]) -> 
     }
     p.paragraph.runs = runs;
     Ok(TextBlock {
+        placeholder: None,
         text_rotation: 0.,
         columns: 1,
         column_spacing: 0.,
@@ -231,6 +232,7 @@ pub(super) fn text_block_ids(
     {
         p.paragraph.alignment = "ctr".into();
         return Ok(TextBlock {
+            placeholder: None,
             text_rotation: 0.,
             columns: 1,
             column_spacing: 0.,
@@ -327,6 +329,7 @@ pub(super) fn text_block_ids(
     let intrinsic_single_line = (p.last_baseline - p.first_baseline).abs() < 0.1
         && (region.width - (p.right - p.x)).abs() < 0.1;
     Ok(TextBlock {
+        placeholder: None,
         text_rotation: 0.,
         columns: 1,
         column_spacing: 0.,
