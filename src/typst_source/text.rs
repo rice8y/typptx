@@ -355,6 +355,11 @@ fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
     if let Some(outline) = &s.outline {
         args.push(format!("stroke: {}", stroke(outline)));
     }
+    decorated_run(run, args)
+}
+
+pub(super) fn decorated_run(run: &Run, args: Vec<String>) -> String {
+    let s = &run.style;
     let mut body = if let Some(m) = &run.math {
         format!("${}$", math::expression(m))
     } else {
@@ -376,7 +381,9 @@ fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
             _ => body,
         };
     }
-    body = format!("#text({})[{body}]", args.join(", "));
+    if !args.is_empty() {
+        body = format!("#text({})[{body}]", args.join(", "));
+    }
     if let Some(highlight) = s.highlight {
         body = format!(
             "#highlight(fill: {}, extent: 0pt)[{body}]",
