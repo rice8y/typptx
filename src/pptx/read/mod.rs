@@ -1,5 +1,6 @@
 //! Read package relationships and resolve slide inheritance into the shared IR.
 mod animation;
+mod chart;
 mod geometry;
 mod inheritance;
 mod line_ends;
@@ -769,6 +770,8 @@ fn read_element<'a>(
                 .context("graphic frame has no data")?;
             if let Some(table) = child(data, "tbl") {
                 vec![Element::Table(table::read(ctx, table, bounds)?)]
+            } else if let Some(chart) = child(data, "chart") {
+                chart::read(ctx, chart, bounds)?
             } else {
                 bail!(
                     "unsupported graphic frame: {}",

@@ -1583,6 +1583,126 @@ fn official_presets_and_singular_line_groups_preserve_geometry() {
     compile_import(&p);
 }
 
+fn chart_fixture(chart: &str) -> Vec<u8> {
+    let frame = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"8\" name=\"Chart\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"127000\" y=\"254000\"/><a:ext cx=\"6350000\" cy=\"3810000\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" r:id=\"chart\"/></a:graphicData></a:graphic></p:graphicFrame>";
+    fixture(
+        frame,
+        vec![
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                rels(&[("chart", "chart", "../charts/chart1.xml")]),
+            ),
+            (
+                "ppt/charts/chart1.xml",
+                format!(
+                    "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"{A}\"><c:chart><c:plotArea>{chart}</c:plotArea><c:legend><c:legendPos val=\"b\"/></c:legend></c:chart></c:chartSpace>"
+                ),
+            ),
+        ],
+    )
+}
+fn chart_series(values: &[f64]) -> String {
+    let categories = values
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!("<c:pt idx=\"{i}\"><c:v>Category {i}</c:v></c:pt>"))
+        .collect::<String>();
+    let points = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!("<c:pt idx=\"{i}\"><c:v>{v}</c:v></c:pt>"))
+        .collect::<String>();
+    format!(
+        "<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx><c:v>Revenue</c:v></c:tx><c:spPr><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></c:spPr><c:cat><c:strLit>{categories}</c:strLit></c:cat><c:val><c:numLit>{points}</c:numLit></c:val><c:marker><c:symbol val=\"circle\"/></c:marker></c:ser>"
+    )
+}
+
+#[test]
+fn cached_charts_become_native_marks_labels_and_legends() {
+    let axes = "<c:catAx><c:axId val=\"1\"/><c:axPos val=\"b\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:axPos val=\"l\"/><c:majorGridlines/></c:valAx>";
+    for kind in [
+        "barChart",
+        "lineChart",
+        "pieChart",
+        "doughnutChart",
+        "radarChart",
+    ] {
+        let series = chart_series(&[2., 4., 3.]);
+        let chart =
+            format!("<c:{kind}>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:{kind}>{axes}");
+        let p = pptx::read(&chart_fixture(&chart)).unwrap();
+        assert!(
+            p.diagnostics
+                .iter()
+                .all(|d| !d.code.starts_with("unsupported_")),
+            "{kind}: {:?}",
+            p.diagnostics
+        );
+        assert!(
+            text(&p).contains(if matches!(kind, "pieChart" | "doughnutChart") {
+                "Category 0"
+            } else {
+                "Revenue"
+            })
+        );
+        assert!(
+            elements(&p)
+                .iter()
+                .filter(|e| matches!(e, Element::Shape(_)))
+                .count()
+                >= 3
+        );
+        let (back, _) = compile_import(&p);
+        assert_eq!(back.slides.len(), 1);
+        assert!(
+            !elements(&back)
+                .iter()
+                .any(|e| matches!(e, Element::Picture { .. } | Element::Drawing { .. }))
+        );
+    }
+    let series = chart_series(&[-2., 4.]);
+    let p = pptx::read(&chart_fixture(&format!(
+        "<c:barChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>{axes}"
+    )))
+    .unwrap();
+    let bars: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Shape(s)
+                if s.fill
+                    == Some(Brush::Solid {
+                        color: [255, 0, 0, 255],
+                    })
+                    && s.bounds.height > 10. =>
+            {
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.len(), 2);
+    assert!((bars[1].bounds.height / bars[0].bounds.height - 2.).abs() < 1e-6);
+    assert!((bars[1].bounds.bottom() - bars[0].bounds.y).abs() < 1e-6);
+}
+
+#[test]
+fn charts_without_cached_data_and_unknown_plot_types_stay_diagnosed() {
+    for chart in [
+        "<c:scatterChart/>",
+        "<c:barChart><c:ser><c:val><c:numRef><c:f>Sheet1!A1</c:f></c:numRef></c:val></c:ser></c:barChart>",
+        "<c:lineChart><c:ser><c:val><c:numLit><c:pt idx=\"1000000000\"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>",
+    ] {
+        let p = pptx::read(&chart_fixture(chart)).unwrap();
+        assert!(
+            p.diagnostics
+                .iter()
+                .any(|d| d.code.starts_with("unsupported_")),
+            "{:?}",
+            p.diagnostics
+        );
+    }
+}
+
 fn red_emf() -> Vec<u8> {
     let mut records = Vec::new();
     for (kind, words) in [
@@ -1868,6 +1988,111 @@ fn local_autofit_and_horizontal_text_override_placeholder_defaults() {
         assert!((block.paragraphs[0].line_spacing - 21.6).abs() < 1e-6);
         compile_import(&p);
     }
+}
+
+#[test]
+fn combined_charts_share_primary_scales_but_keep_secondary_scales_independent() {
+    for secondary in [false, true] {
+        let axis = if secondary { "3" } else { "2" };
+        let bars = chart_series(&[1., 2.]);
+        let line = chart_series(&[100., 50.]).replace("FF0000", "0000FF");
+        let chart = format!(
+            "<c:barChart>{bars}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:lineChart>{line}<c:axId val=\"1\"/><c:axId val=\"{axis}\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx><c:valAx><c:axId val=\"3\"/></c:valAx>"
+        );
+        let p = pptx::read(&chart_fixture(&chart)).unwrap();
+        let bars: Vec<_> = elements(&p)
+            .into_iter()
+            .filter_map(|e| match e {
+                Element::Shape(s)
+                    if s.fill
+                        == Some(Brush::Solid {
+                            color: [255, 0, 0, 255],
+                        })
+                        && s.bounds.width > 10. =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            })
+            .collect();
+        let line = elements(&p)
+            .into_iter()
+            .find_map(|e| match e {
+                Element::Shape(s)
+                    if s.fill.is_none()
+                        && s.stroke.as_ref().is_some_and(|s| {
+                            s.paint
+                                == Brush::Solid {
+                                    color: [0, 0, 255, 255],
+                                }
+                        })
+                        && s.bounds.width > 50. =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(bars.len(), 2);
+        let plot_height = bars[1].bounds.bottom() - line.bounds.y;
+        let ratio = bars[1].bounds.height / plot_height;
+        assert!(
+            (ratio - if secondary { 1. } else { 0.02 }).abs() < 1e-6,
+            "{ratio}"
+        );
+        compile_import(&p);
+    }
+}
+
+#[test]
+fn fixed_chart_range_controls_automatic_tick_steps() {
+    let series = chart_series(&[1000., 2000.]);
+    let chart = format!(
+        "<c:barChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:min val=\"0\"/><c:max val=\"10\"/></c:scaling></c:valAx>"
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    let labels: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| {
+            if let Element::Text(t) = e {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .flat_map(|t| &t.paragraphs)
+        .flat_map(|p| &p.runs)
+        .map(|r| r.text.as_str())
+        .collect();
+    for label in ["0", "2", "4", "6", "8", "10"] {
+        assert!(labels.contains(&label), "{labels:?}");
+    }
+}
+
+#[test]
+fn zero_series_does_not_expand_a_shared_fractional_axis() {
+    let small = chart_series(&[0.1, 0.05]);
+    let zero = chart_series(&[0., 0.]).replace("FF0000", "0000FF");
+    let chart = format!(
+        "<c:barChart>{small}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:lineChart>{zero}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx>"
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    let bars: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Shape(s)
+                if s.fill
+                    == Some(Brush::Solid {
+                        color: [255, 0, 0, 255],
+                    })
+                    && s.bounds.width > 10. =>
+            {
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(bars[0].bounds.height > 200., "{:?}", bars[0].bounds);
 }
 
 #[test]
