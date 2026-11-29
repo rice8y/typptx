@@ -15,6 +15,15 @@ pub(super) use paragraph::{paragraph, push_run};
 pub(super) use shapes::with_shapes;
 use typst::layout::FrameItem;
 
+fn is_outline_entry(capture: &Capture, page: usize, ids: &[usize]) -> bool {
+    ids.first().is_some_and(|&id| {
+        capture.pages[page][id]
+            .ancestors
+            .iter()
+            .any(|&n| capture.nodes[n].content.is::<typst::model::OutlineEntry>())
+    })
+}
+
 pub(super) fn fragment_owner(capture: &Capture, leaf: &Leaf) -> Option<usize> {
     leaf.ancestors.iter().rev().copied().find(|&i| {
         matches!(
@@ -30,11 +39,18 @@ pub(super) fn native_fragment(capture: &Capture, page: usize, ids: &[usize]) -> 
     // paragraph already has its whitespace in the compiler's text items.
     let mut runs = Vec::new();
     let mut previous_right: Option<f64> = None;
+    let mut seen_math = std::collections::HashSet::new();
     for &id in ids {
         let leaf = &capture.pages[page][id];
         let FrameItem::Text(text) = &leaf.item else {
             continue;
         };
+        let equation = capture.nearest(leaf, Kind::Equation);
+        if let Some(eq) = equation
+            && !seen_math.insert(eq)
+        {
+            continue;
+        }
         let mut single = paragraph(capture, page, &[id])?.paragraph.runs;
         if let Some(right) = previous_right.filter(|_| !p.paragraph.rtl) {
             let gap = leaf.position.0 - right;
@@ -47,7 +63,22 @@ pub(super) fn native_fragment(capture: &Capture, page: usize, ids: &[usize]) -> 
                 );
             }
         }
-        previous_right = Some(leaf.position.0 + text.width().to_pt() * leaf.scale());
+        previous_right = Some(
+            equation
+                .into_iter()
+                .flat_map(|eq| &capture.nodes[eq].pages[&page].leaves)
+                .filter_map(|&other| {
+                    let leaf = &capture.pages[page][other];
+                    let FrameItem::Text(text) = &leaf.item else {
+                        return None;
+                    };
+                    Some(leaf.position.0 + text.width().to_pt() * leaf.scale())
+                })
+                .fold(
+                    leaf.position.0 + text.width().to_pt() * leaf.scale(),
+                    f64::max,
+                ),
+        );
         for run in single.drain(..) {
             push_run(&mut runs, run);
         }
@@ -219,6 +250,23 @@ pub(super) fn text_block_ids(
     if boolean(node, "justify") {
         p.paragraph.alignment = "just".into();
     }
+    // A leading horizontal spacer may position a label within an otherwise
+    // centered paragraph, e.g. a proof's QED in the equation-number slot.
+    if let Some(&first) = ids
+        .iter()
+        .find(|&&id| matches!(capture.pages[page][id].item, FrameItem::Text(_)))
+        && p.x > np.origin.0 + 0.01
+        && capture.horizontal_spaces[page]
+            .iter()
+            .any(|&(before, owner)| {
+                before <= first
+                    && owner.is_some_and(|owner| {
+                        owner >= idx && capture.pages[page][first].ancestors.contains(&owner)
+                    })
+            })
+    {
+        p.paragraph.alignment = "l".into();
+    }
     let mut region = if ids.len() != np.leaves.len() {
         // A paragraph that crosses a page may enclose full-width header/footer
         // frames in the tag stream. They must not enlarge its wrapping width.
@@ -260,6 +308,13 @@ pub(super) fn text_block_ids(
         (region.right() - left).max(p.right - left + 1.0)
     };
     let raw = is_raw_block(capture, page, ids);
+    let outline = is_outline_entry(capture, page, ids);
+    if outline && !p.paragraph.rtl && region.x > left {
+        // Typst places the entry number outside its body frame. Retain that
+        // hanging indent on continuation lines in the same editable paragraph.
+        p.paragraph.margin_left = region.x - left;
+        p.paragraph.indent = -p.paragraph.margin_left;
+    }
     p.paragraph.break_latin = raw;
     let intrinsic_single_line = (p.last_baseline - p.first_baseline).abs() < 0.1
         && (region.width - (p.right - p.x)).abs() < 0.1;
@@ -271,7 +326,9 @@ pub(super) fn text_block_ids(
         source_id: node.id(),
         clip: text_clip(capture, page, ids)?,
         font_scale: raw.then(|| code_font_scale(capture, page, ids, left, width)),
-        role: if node.kind == Kind::Heading {
+        role: if outline {
+            "outline"
+        } else if node.kind == Kind::Heading {
             "heading"
         } else {
             "paragraph"

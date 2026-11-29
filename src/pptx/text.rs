@@ -695,14 +695,48 @@ pub(super) fn paragraphs(
     vec![out]
 }
 pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) -> p::Shape {
+    // Office underlines run hyperlinks even with u="none". An outline entry
+    // has one destination for its whole editable box, so attach its hyperlink
+    // to the shape and retain the source's text decoration.
+    let target = (block.role == "outline")
+        .then(|| {
+            block
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .find_map(|r| r.hyperlink.as_ref())
+        })
+        .flatten()
+        .filter(|target| {
+            block
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .all(|r| r.hyperlink.as_ref() == Some(*target))
+        })
+        .cloned();
+    let mut linked_block;
+    let block = if target.is_some() {
+        linked_block = block.clone();
+        for run in linked_block.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+            run.hyperlink = None;
+        }
+        &linked_block
+    } else {
+        block
+    };
     let bounds = block.clip.unwrap_or(block.bounds);
+    let mut non_visual = shape_properties(
+        id,
+        format!("{} {id}", block.role),
+        Some(block.source_id.clone()),
+        true,
+    );
+    non_visual.non_visual_drawing_properties.hyperlink_on_click = target
+        .as_ref()
+        .map(|target| Box::new(rels.hyperlink(target)));
     p::Shape {
-        non_visual_shape_properties: Box::new(shape_properties(
-            id,
-            format!("{} {id}", block.role),
-            Some(block.source_id.clone()),
-            true,
-        )),
+        non_visual_shape_properties: Box::new(non_visual),
         shape_properties: Box::new(p::ShapeProperties {
             transform2_d: Some(Box::new(transform(bounds))),
             shape_properties_choice1: Some(rectangle_geometry()),
@@ -769,7 +803,7 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
                     // Tight list boxes need the same advance rounding as cells
                     // so Office does not introduce an extra soft line break.
                     let fitted;
-                    let p = if block.wrap && block.role == "list" {
+                    let p = if block.wrap && matches!(block.role.as_str(), "list" | "outline") {
                         fitted = adapt_advances(p, Some(block.bounds.width));
                         &fitted
                     } else {

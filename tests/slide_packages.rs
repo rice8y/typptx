@@ -348,6 +348,51 @@ fn package_showcases_remain_native() {
         let p = compile(&format!("{package}/sample.typ"), &[]);
         assert_eq!(p.slides.len(), pages, "{package}");
         if package == "touying" {
+            // Fletcher's placed labels must remain distinct across overlays.
+            for (page, expected) in [
+                (17, &["open(path)", "reading", "read()"][..]),
+                (
+                    18,
+                    &["open(path)", "reading", "read()", "read()", "eof"][..],
+                ),
+                (
+                    19,
+                    &[
+                        "open(path)",
+                        "reading",
+                        "read()",
+                        "read()",
+                        "eof",
+                        "close()",
+                        "closed",
+                        "close()",
+                    ][..],
+                ),
+            ] {
+                let mut actual: Vec<_> = paragraphs(&p.slides[page])
+                    .iter()
+                    .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                    .filter(|text| expected.contains(&text.as_str()))
+                    .collect();
+                let mut expected = expected.to_vec();
+                actual.sort();
+                expected.sort();
+                assert_eq!(actual, expected, "Fletcher source page {}", page + 1);
+            }
+            // A proof ending in display math supplies QED as the equation number.
+            let equations: Vec<_> = paragraphs(&p.slides[23])
+                .into_iter()
+                .flat_map(|p| &p.runs)
+                .filter(|r| r.math.is_some())
+                .collect();
+            assert_eq!(
+                equations
+                    .iter()
+                    .filter(|r| r.text.contains("n! + 2"))
+                    .count(),
+                1
+            );
+            assert_eq!(equations.iter().filter(|r| r.text == "□").count(), 1);
             assert!(p.slides.iter().any(|s| {
                 s.notes
                     .as_ref()
