@@ -17,9 +17,9 @@ pub(super) struct Theme {
 }
 
 /// Select the dominant character style, not a tiny leading superscript or marker.
-fn base_style(paragraphs: &[Paragraph]) -> Option<&TextStyle> {
+fn base_style<'a>(paragraphs: impl IntoIterator<Item = &'a Paragraph>) -> Option<&'a TextStyle> {
     let mut candidates: Vec<(&TextStyle, usize)> = Vec::new();
-    for run in paragraphs.iter().flat_map(|p| &p.runs) {
+    for run in paragraphs.into_iter().flat_map(|p| &p.runs) {
         let weight = run.text.chars().filter(|c| !c.is_whitespace()).count()
             + usize::from(run.math.is_some());
         if weight == 0 {
@@ -62,7 +62,7 @@ impl Theme {
                 for (i, is_title) in ids {
                     let t = layout::text(&s.elements[i]).unwrap();
                     let target = if is_title { &mut title } else { &mut body };
-                    target.extend(t.paragraphs.clone());
+                    target.extend(&t.paragraphs);
                 }
             }
             for e in s.elements.iter().flat_map(Element::walk) {
@@ -71,7 +71,7 @@ impl Theme {
                     Element::Table(t) => {
                         let paragraphs: Vec<_> =
                             t.cells.iter().flat_map(|c| &c.paragraphs).collect();
-                        tables.extend(paragraphs.iter().copied().cloned());
+                        tables.extend(paragraphs.iter().copied());
                         paragraphs
                     }
                     _ => Vec::new(),
@@ -83,9 +83,10 @@ impl Theme {
                 }
             }
         }
-        let body_style = base_style(&body).or_else(|| base_style(&tables));
-        let base = body_style.or_else(|| base_style(&title));
-        let heading = base_style(&title).or(base);
+        let body_style = base_style(body).or_else(|| base_style(tables));
+        let title_style = base_style(title);
+        let base = body_style.or(title_style);
+        let heading = title_style.or(base);
         let body_size = body_style.map_or(20., |s| s.size).max(1.);
         Self {
             font: base.map_or("Arial", |s| &s.font).into(),
