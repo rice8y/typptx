@@ -63,6 +63,8 @@ Importing `slides.pptx` creates `slides.typ`, `slides.theme.typ`, and any requir
 
 Use `--typst-format plain` for standalone Typst pages. Load extracted fonts with `--font-path slides.assets/fonts` when compiling.
 
+PPTX import reads EMF/WMF and TIFF pictures, text highlights and columns, plain WordArt, and editable embedded EOT fonts (including MTX compression). Cached bar, line, pie, doughnut, radar, and combined charts become editable marks and labels; automatic layout may differ from Office, and linked workbooks are not evaluated.
+
 ### Themes and slide masters
 
 Repeated Typst backgrounds and page decorations become shared PowerPoint slide masters, editable under **View → Slide Master**. This works with `set page(...)` and custom templates. Slide-specific or overlapping decorations stay on individual slides.
@@ -73,6 +75,7 @@ Repeated Typst backgrounds and page decorations become shared PowerPoint slide m
 - Complex lists, tables, and transformed content may use separate objects or require `--allow-image-fallback`.
 - Inline graphics and changed animation states may need separate edits.
 - PPTX import uses fixed coordinates and does not recover original Typst macros.
+- Office chart layout, blurred shadows, and font-dependent wrapping can differ. Unsupported path-gradient fills are reported rather than replaced by a shifted gradient.
 - Unsupported PPTX objects stop conversion. Use `--report` for details or `--skip-unsupported` to omit them.
 
 ## License
