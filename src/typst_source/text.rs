@@ -5,7 +5,49 @@ use anyhow::{Result, bail};
 impl Writer {
     pub(super) fn text_block(&mut self, block: &TextBlock) -> Result<String> {
         let scale = block.font_scale.unwrap_or(1.);
-        let content = self.paragraphs(&block.paragraphs, scale, block.wrap)?;
+        let mut content = self.paragraphs(&block.paragraphs, scale, block.wrap)?;
+        if block.fit_to_frame {
+            let measure_glyphs = block
+                .paragraphs
+                .iter()
+                .map(|p| {
+                    p.runs
+                        .iter()
+                        .map(|r| {
+                            let mut r = r.clone();
+                            r.style.outline = None;
+                            run(&r, scale)
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("#linebreak()");
+            let glyphs = block
+                .paragraphs
+                .iter()
+                .map(|p| {
+                    p.runs
+                        .iter()
+                        .map(|r| scaled_run(r, scale, " * fit"))
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("#linebreak()");
+            // Resize the font before fitting the width. Scaling the original
+            // small glyphs would also magnify the DrawingML outline thickness.
+            return Ok(format!(
+                "#context {{ let natural = box[#set text(top-edge: \"bounds\", bottom-edge: \"bounds\");{measure_glyphs}]; let fit = {}pt / calc.max(measure(natural).height, 0.01pt); let body = box[#set text(top-edge: \"bounds\", bottom-edge: \"bounds\");{glyphs}]; scale(x: {}pt / calc.max(measure(body).width, 0.01pt) * 100%, origin: top + left, reflow: false, body) }}",
+                number(block.bounds.height),
+                number(block.bounds.width)
+            ));
+        }
+        if block.columns > 1 {
+            content = format!(
+                "#columns({}, gutter: {}pt)[{content}]",
+                block.columns,
+                number(block.column_spacing)
+            );
+        }
         let anchor = match block.vertical_alignment.as_deref() {
             Some("ctr") => "horizon",
             Some("b") => "bottom",
@@ -158,11 +200,15 @@ impl Writer {
             .runs
             .first()
             .map_or("Arial", |r| r.style.font.as_str());
+        let marker_color = first.runs.first().map_or([0, 0, 0, 255], |r| r.style.color);
         let output = format!(
-            "#context {{\n  set text(font: {}, size: {}pt)\n  set par(leading: {}pt - measure(text(\"Mg\")).height)\n  {function}(tight: true, spacing: 0pt, indent: {}pt, body-indent: {}pt - measure({marker}).width, {marker_args}\n    {}\n  )\n}}\n",
+            "#context {{\n  set text(font: {}, size: {}pt, fill: {})\n  set par(leading: {}pt - measure(text(font: {}, size: {}pt, \"Mg\")).height)\n  {function}(tight: true, spacing: auto, indent: {}pt, body-indent: {}pt - measure({marker}).width, {marker_args}\n    {}\n  )\n}}\n",
             quote(font),
             number(size),
+            color(marker_color),
             number(first.line_spacing * scale),
+            quote(font),
+            number(size),
             number(indent),
             number(body_offset),
             items.join(",\n    ")
@@ -180,6 +226,12 @@ fn same_bullet(a: Option<&Bullet>, b: Option<&Bullet>) -> bool {
 }
 
 fn paragraph(p: &Paragraph, scale: f64, in_list: bool, wrap: bool) -> String {
+    if p.runs.iter().all(|r| r.text.is_empty() && r.math.is_none()) {
+        return format!(
+            "#v({}pt, weak: false)\n",
+            number((p.space_before + p.line_spacing + p.space_after) * scale)
+        );
+    }
     let size = p
         .runs
         .iter()
@@ -187,7 +239,23 @@ fn paragraph(p: &Paragraph, scale: f64, in_list: bool, wrap: bool) -> String {
         .fold(0., f64::max)
         .max(1.)
         * scale;
-    let leading = (p.line_spacing * scale - size).max(-size * 0.5);
+    let metric_run = p
+        .runs
+        .iter()
+        .max_by(|a, b| a.style.size.total_cmp(&b.style.size));
+    let font = metric_run.map_or("Arial", |r| r.style.font.as_str());
+    let weight = if metric_run.is_some_and(|r| r.style.bold) {
+        "bold"
+    } else {
+        "regular"
+    };
+    let leading = format!(
+        "{}pt - measure(text(font: {}, size: {}pt, weight: {}, \"Mg\")).height",
+        number(p.line_spacing * scale),
+        quote(font),
+        number(size),
+        quote(weight)
+    );
     let alignment = match p.alignment.as_str() {
         "ctr" => "center",
         "r" => "right",
@@ -196,26 +264,49 @@ fn paragraph(p: &Paragraph, scale: f64, in_list: bool, wrap: bool) -> String {
     let justify = matches!(p.alignment.as_str(), "just" | "justLow" | "dist");
     let left = if in_list { 0. } else { p.margin_left * scale };
     let indent = if in_list { 0. } else { p.indent * scale };
-    let body = p.runs.iter().map(|r| run(r, scale)).collect::<String>();
+    // DrawingML ignores trailing paragraph whitespace when wrapping. Typst
+    // literal text retains it and can push the preceding word onto a new line.
+    let last = p
+        .runs
+        .iter()
+        .rposition(|r| r.math.is_some() || !r.text.trim_end_matches([' ', '\t']).is_empty());
+    let body = p
+        .runs
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            if last.is_none_or(|last| i >= last) {
+                let mut r = r.clone();
+                r.text.truncate(r.text.trim_end_matches([' ', '\t']).len());
+                run(&r, scale)
+            } else {
+                run(r, scale)
+            }
+        })
+        .collect::<String>();
     let body = if wrap { body } else { format!("#box[{body}]") };
     let rtl = if p.rtl { "#set text(dir: rtl)\n" } else { "" };
     format!(
-        "#v({}pt, weak: false)\n#block(breakable: false, inset: (left: {}pt, right: {}pt))[\n{rtl}#set text(size: {}pt)\n#set par(leading: {}pt, spacing: 0pt, first-line-indent: (amount: {}pt, all: true), justify: {justify})\n#align({alignment})[{body}]\n]\n#v({}pt, weak: false)\n",
+        "#v({}pt, weak: false)\n#context [#block(width: 100%, breakable: false, inset: (left: {}pt, right: {}pt))[\n{rtl}#set text(size: {}pt, hyphenate: false)\n#set par(linebreaks: \"simple\", leading: {}, spacing: 0pt, first-line-indent: (amount: {}pt, all: true), justify: {justify})\n#align({alignment})[{body}]\n]]\n#v({}pt, weak: false)\n",
         number(p.space_before * scale),
         number(left),
         number(p.margin_right * scale),
         number(size),
-        number(leading),
+        leading,
         number(indent),
         number(p.space_after * scale)
     )
 }
 
 fn run(run: &Run, scale: f64) -> String {
+    scaled_run(run, scale, "")
+}
+
+fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
     let s = &run.style;
     let mut args = vec![
         format!("font: {}", quote(&s.font)),
-        format!("size: {}pt", number(s.size * scale)),
+        format!("size: {}pt{runtime_scale}", number(s.size * scale)),
         format!(
             "fill: {}",
             s.fill.as_ref().map_or_else(|| color(s.color), brush)
@@ -228,10 +319,16 @@ fn run(run: &Run, scale: f64) -> String {
         args.push("style: \"italic\"".into());
     }
     if s.baseline != 0. {
-        args.push(format!("baseline: {}pt", number(-s.baseline * scale)));
+        args.push(format!(
+            "baseline: {}pt{runtime_scale}",
+            number(-s.baseline * scale)
+        ));
     }
     if s.letter_spacing != 0. {
-        args.push(format!("tracking: {}pt", number(s.letter_spacing * scale)));
+        args.push(format!(
+            "tracking: {}pt{runtime_scale}",
+            number(s.letter_spacing * scale)
+        ));
     }
     if !s.kerning {
         args.push("kerning: false".into());
@@ -261,6 +358,12 @@ fn run(run: &Run, scale: f64) -> String {
             .join("#linebreak()")
     };
     body = format!("#text({})[{body}]", args.join(", "));
+    if let Some(highlight) = s.highlight {
+        body = format!(
+            "#highlight(fill: {}, extent: 0pt)[{body}]",
+            color(highlight)
+        );
+    }
     if s.underline {
         body = format!("#underline[{body}]");
     }

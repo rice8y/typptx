@@ -56,6 +56,8 @@ pub struct TextStyle {
     pub fill: Option<Brush>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<Stroke>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 4]>,
     pub language: String,
 }
 
@@ -328,6 +330,14 @@ pub struct TextBlock {
     /// Native text fitting for bounded code blocks (1.0 keeps the source size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_scale: Option<f64>,
+    /// DrawingML text columns; zero/one uses a single frame.
+    #[serde(default)]
+    pub columns: u32,
+    #[serde(default)]
+    pub column_spacing: f64,
+    /// Plain WordArt stretches its glyph bounds to the shape rectangle.
+    #[serde(default)]
+    pub fit_to_frame: bool,
     pub source_id: String,
     pub role: String,
     pub bounds: Rect,

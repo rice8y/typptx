@@ -919,6 +919,34 @@ fn deeply_nested_groups_compile_with_the_generated_touying_theme() {
     assert!(text(&back).contains("Deeply grouped text"));
 }
 
+#[test]
+fn master_body_bullets_apply_only_to_nonempty_placeholder_paragraphs() {
+    let ordinary = shape("Text box");
+    let placeholder = shape("List item")
+        .replace("id=\"2\"", "id=\"3\"")
+        .replace("<p:nvPr/>", "<p:nvPr><p:ph/></p:nvPr>")
+        .replace("</p:txBody>", "<a:p><a:endParaRPr/></a:p></p:txBody>");
+    let p = pptx::read(&fixture(&(ordinary + &placeholder), vec![
+        ("ppt/slides/_rels/slide1.xml.rels", rels(&[("layout", "slideLayout", "../slideLayouts/layout.xml")])),
+        ("ppt/slideLayouts/layout.xml", format!("<p:sldLayout xmlns:p=\"{P}\"><p:cSld><p:spTree/></p:cSld></p:sldLayout>")),
+        ("ppt/slideLayouts/_rels/layout.xml.rels", rels(&[("master", "slideMaster", "../slideMasters/master.xml")])),
+        ("ppt/slideMasters/master.xml", format!("<p:sldMaster xmlns:p=\"{P}\" xmlns:a=\"{A}\"><p:cSld><p:spTree/></p:cSld><p:txStyles><p:bodyStyle><a:lvl1pPr><a:buChar char=\"•\"/></a:lvl1pPr></p:bodyStyle><p:otherStyle><a:lvl1pPr><a:buNone/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>")),
+    ])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let blocks: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks[0].paragraphs[0].bullet.is_none());
+    assert_eq!(blocks[1].paragraphs.len(), 2);
+    assert!(blocks[1].paragraphs[0].bullet.is_some());
+    assert!(blocks[1].paragraphs[1].bullet.is_none());
+}
+
 fn transformed_group(body: &str, attributes: &str) -> String {
     format!(
         "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"100\" name=\"Group\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm {attributes}><a:off x=\"1270000\" y=\"1905000\"/><a:ext cx=\"5080000\" cy=\"635000\"/><a:chOff x=\"63500\" y=\"127000\"/><a:chExt cx=\"2540000\" cy=\"1270000\"/></a:xfrm></p:grpSpPr>{body}</p:grpSp>"
@@ -998,6 +1026,47 @@ fn reflected_nested_groups_keep_text_readable_and_rotations_intact() {
         }
         compile_import(&p);
     }
+}
+
+#[test]
+fn centered_and_right_aligned_paragraphs_use_the_full_text_frame() {
+    for alignment in ["ctr", "r"] {
+        let body = shape("Aligned").replace("<a:pPr>", &format!("<a:pPr algn=\"{alignment}\">"));
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        let (back, _) = compile_import(&p);
+        let t = elements(&back)
+            .into_iter()
+            .find_map(|e| match e {
+                Element::Text(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        // Alignment needs the complete source frame. A shrink-to-fit paragraph
+        // loses the space in which its centered/right-aligned text can move.
+        assert_eq!(t.bounds.x, 10.);
+        assert_eq!(t.bounds.width, 300.);
+        assert_eq!(t.paragraphs[0].alignment, alignment);
+    }
+}
+
+#[test]
+fn trailing_paragraph_spaces_do_not_force_an_extra_line() {
+    let mut heights = Vec::new();
+    for value in ["One two", "One two                    "] {
+        let body = shape(value).replace("cx=\"3810000\"", "cx=\"1270000\"");
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        let (back, _) = compile_import(&p);
+        let t = elements(&back)
+            .into_iter()
+            .find_map(|e| match e {
+                Element::Text(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        heights.push(t.bounds.height);
+        assert_eq!(text(&back), "One two");
+    }
+    assert_eq!(heights[0], heights[1]);
 }
 
 fn decorated_line(ends: &str, geometry: &str) -> String {
@@ -1370,6 +1439,23 @@ fn custom_arc_angles_are_resolved_before_nonuniform_path_scaling() {
 }
 
 #[test]
+fn numbered_list_markers_follow_text_color_on_dark_backgrounds() {
+    let body=shape("Item").replace("<a:pPr>","<a:pPr marL=\"635000\" indent=\"-254000\"><a:buAutoNum type=\"arabicPeriod\" startAt=\"1\"/>")
+        .replace("<a:latin typeface=\"Libertinus Serif\"/>","<a:latin typeface=\"Libertinus Serif\"/><a:solidFill><a:srgbClr val=\"ffff00\"/></a:solidFill>");
+    let mut p = pptx::read(&fixture(&body, vec![])).unwrap();
+    p.slides[0].background = Some([0, 0, 0, 255]);
+    let points: Vec<_> = (40..60)
+        .flat_map(|x| (20..50).map(move |y| [x, y]))
+        .collect();
+    let colors = rendered_samples(&p, &points);
+    assert!(
+        colors.iter().any(|c| c[0] > 180 && c[1] > 180 && c[2] < 80),
+        "Number must be visible before the body text"
+    );
+    compile_import(&p);
+}
+
+#[test]
 fn identity_picture_opacity_preserves_original_compressed_media() {
     let png = sample_png();
     for effect in ["<a:alphaModFix/>", "<a:alphaModFix amt=\"100000\"/>"] {
@@ -1413,6 +1499,43 @@ fn rotated_frames_larger_than_the_slide_keep_their_own_pivot() {
         pixels,
         vec![[255, 0, 0, 255], [255, 255, 255, 255], [255, 0, 0, 255]]
     );
+}
+
+#[test]
+fn text_highlights_columns_and_plain_wordart_compile_and_roundtrip() {
+    let body = shape("Highlight").replace("<a:bodyPr ", "<a:bodyPr numCol=\"2\" spcCol=\"127000\" ")
+        .replace("<a:latin typeface=\"Libertinus Serif\"/>", "<a:latin typeface=\"Libertinus Serif\"/><a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>");
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    let Element::Text(t) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    assert_eq!((t.columns, t.column_spacing), (2, 10.));
+    assert_eq!(
+        t.paragraphs[0].runs[0].style.highlight,
+        Some([255, 255, 0, 255])
+    );
+    let reimport = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    let Element::Text(t) = &reimport.slides[0].elements[0] else {
+        panic!()
+    };
+    assert_eq!((t.columns, t.column_spacing), (2, 10.));
+    assert_eq!(
+        t.paragraphs[0].runs[0].style.highlight,
+        Some([255, 255, 0, 255])
+    );
+    compile_import(&p);
+    let body = shape("1").replace(
+        "<a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/>",
+        "<a:bodyPr><a:prstTxWarp prst=\"textPlain\"/></a:bodyPr>",
+    );
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty());
+    let (back, _) = compile_import(&p);
+    assert_eq!(text(&back), "1");
+    let Element::Text(t) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    assert!(t.fit_to_frame);
 }
 
 #[test]
@@ -1538,6 +1661,140 @@ fn empty_local_line_properties_keep_the_theme_line_color_width_and_dash() {
 }
 
 #[test]
+fn list_items_preserve_baseline_spacing_for_bullets_and_numbers() {
+    for bullet in [
+        "<a:buChar char=\"•\"/>",
+        "<a:buAutoNum type=\"arabicPeriod\"/>",
+    ] {
+        let body = shape("HHHH").replace("<a:pPr>", &format!("<a:pPr marL=\"457200\" indent=\"-228600\"><a:lnSpc><a:spcPts val=\"3600\"/></a:lnSpc>{bullet}"));
+        let start = body.find("<a:p>").unwrap();
+        let end = body.find("</a:p>").unwrap() + 6;
+        let body = format!(
+            "{}{}{}",
+            &body[..start],
+            body[start..end].repeat(3),
+            &body[end..]
+        );
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        let points: Vec<_> = (20..150)
+            .flat_map(|y| (60..100).map(move |x| [x, y]))
+            .collect();
+        let pixels = rendered_samples(&p, &points);
+        let rows: Vec<_> = pixels
+            .chunks(40)
+            .map(|row| row.iter().any(|p| p[0] < 100 && p[1] < 100 && p[2] < 100))
+            .collect();
+        let starts: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(i, ink)| **ink && (*i == 0 || !rows[i - 1]))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(starts.len(), 3, "{bullet}: {starts:?}");
+        for pair in starts.windows(2) {
+            assert!(
+                (pair[1] as f64 - pair[0] as f64 - 36.).abs() <= 1.,
+                "{starts:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fitting_wordart_preserves_fill_instead_of_magnifying_the_outline() {
+    let body = shape("O").replace("bIns=\"0\"/>", "bIns=\"0\"><a:prstTxWarp prst=\"textPlain\"/></a:bodyPr>")
+        .replace("<a:r><a:t>", "<a:r><a:rPr><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill><a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill></a:ln></a:rPr><a:t>");
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    let points: Vec<_> = (10..310)
+        .flat_map(|x| (20..120).map(move |y| [x, y]))
+        .collect();
+    let pixels = rendered_samples(&p, &points);
+    let red = pixels
+        .iter()
+        .filter(|p| p[0] > 180 && p[1] < 80 && p[2] < 80)
+        .count();
+    let black = pixels
+        .iter()
+        .filter(|p| p[0] < 80 && p[1] < 80 && p[2] < 80)
+        .count();
+    assert!(black > 0 && red > black, "fill={red}, outline={black}");
+}
+
+#[test]
+fn normal_autofit_reduces_percentage_line_spacing_only() {
+    for (spacing, expected) in [
+        ("<a:lnSpc><a:spcPct val=\"150000\"/></a:lnSpc>", 28.08),
+        ("<a:lnSpc><a:spcPts val=\"3000\"/></a:lnSpc>", 30.),
+        ("", 17.28),
+    ] {
+        let body = shape("First line</a:t></a:r><a:br/><a:r><a:t>Second line")
+            .replace(
+                "bIns=\"0\"/>",
+                "bIns=\"0\"><a:normAutofit fontScale=\"75000\" lnSpcReduction=\"20%\"/></a:bodyPr>",
+            )
+            .replace(
+                "<a:pPr>",
+                &format!("<a:pPr>{spacing}<a:spcBef><a:spcPts val=\"400\"/></a:spcBef>"),
+            );
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        let block = elements(&p)
+            .into_iter()
+            .find_map(|e| {
+                if let Element::Text(t) = e {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(block.font_scale, Some(0.75));
+        assert!((block.paragraphs[0].line_spacing - expected).abs() < 1e-6);
+        assert_eq!(block.paragraphs[0].space_before, 4.);
+        compile_import(&p);
+    }
+}
+
+#[test]
+fn local_autofit_and_horizontal_text_override_placeholder_defaults() {
+    let placeholder = |s: String| s.replace("<p:nvPr/>", "<p:nvPr><p:ph idx=\"5\"/></p:nvPr>");
+    let template = placeholder(shape("Template")).replace("bIns=\"0\"/>", "bIns=\"0\" vert=\"vert\"><a:normAutofit fontScale=\"50000\" lnSpcReduction=\"20000\"/></a:bodyPr>");
+    let layout = format!(
+        "<p:sldLayout xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"><p:cSld><p:spTree>{template}</p:spTree></p:cSld></p:sldLayout>"
+    );
+    for fit in ["<a:noAutofit/>", "<a:spAutoFit/>", "<a:normAutofit/>"] {
+        let body = placeholder(shape("Local text")).replace(
+            "bIns=\"0\"/>",
+            &format!("bIns=\"0\" vert=\"horz\">{fit}</a:bodyPr>"),
+        );
+        let p = pptx::read(&fixture(
+            &body,
+            vec![
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("layout", "slideLayout", "../slideLayouts/layout.xml")]),
+                ),
+                ("ppt/slideLayouts/layout.xml", layout.clone()),
+            ],
+        ))
+        .unwrap();
+        let block = elements(&p)
+            .into_iter()
+            .find_map(|e| {
+                if let Element::Text(t) = e {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(block.font_scale.unwrap_or(1.), 1.);
+        assert_eq!(block.vertical, None);
+        assert!((block.paragraphs[0].line_spacing - 21.6).abs() < 1e-6);
+        compile_import(&p);
+    }
+}
+
+#[test]
 fn imported_gradients_interpolate_in_srgb() {
     for kind in [
         "<a:lin ang=\"0\" scaled=\"0\"/>",
@@ -1617,4 +1874,15 @@ fn inherited_effects_are_reported_and_empty_effect_lists_clear_them() {
         assert_eq!(text(&p), "Editable text");
         compile_import(&p);
     }
+}
+
+#[test]
+fn justified_imported_text_does_not_insert_automatic_hyphens() {
+    let words = "characteristically internationalization demonstration";
+    let body = shape(words)
+        .replace("cx=\"3810000\"", "cx=\"1905000\"")
+        .replace("<a:pPr>", "<a:pPr algn=\"just\">");
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    let (back, _) = compile_import(&p);
+    assert!(!text(&back).contains('-'), "{}", text(&back));
 }

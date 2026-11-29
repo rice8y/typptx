@@ -5,6 +5,7 @@ use roxmltree::Node;
 
 pub(super) fn base_style(ctx: &Context<'_>) -> TextStyle {
     TextStyle {
+        highlight: None,
         rtl: false,
         font: ctx.theme.minor.clone(),
         pitch_family: 0,
@@ -64,6 +65,10 @@ pub(super) fn block<'a>(
     let mut anchor = None;
     let mut vertical = None;
     let mut scale = None;
+    let mut line_space_reduction = 0.;
+    let mut columns = 1;
+    let mut column_spacing = 0.;
+    let mut fit_to_frame = false;
     let mut base = base_style(ctx);
     for layer in layers {
         if let Some(style) = child(*layer, "style").and_then(|n| child(n, "fontRef")) {
@@ -92,17 +97,27 @@ pub(super) fn block<'a>(
                 if let Some(v) = p.attribute("anchor") {
                     anchor = Some(v.into());
                 }
-                if let Some(v) = p.attribute("vert").filter(|v| *v != "horz") {
-                    vertical = Some(v.into());
+                if let Some(v) = p.attribute("vert") {
+                    vertical = (v != "horz").then(|| v.into());
                 }
                 if let Some(fit) = child(p, "normAutofit") {
                     scale = Some(percent(fit, "fontScale", 1.).clamp(0.01, 10.));
+                    line_space_reduction = percent(fit, "lnSpcReduction", 0.).clamp(0., 1.);
+                } else if child(p, "noAutofit")
+                    .or_else(|| child(p, "spAutoFit"))
+                    .is_some()
+                {
+                    scale = None;
+                    line_space_reduction = 0.;
                 }
-                if number(p, "numCol", 1.) > 1. {
-                    ctx.issue(
-                        "unsupported_pptx_text",
-                        "Text frames with multiple columns are unsupported.",
-                    );
+                if p.attribute("numCol").is_some() {
+                    columns = number(p, "numCol", 1.).clamp(1., 16.) as u32;
+                }
+                if p.attribute("spcCol").is_some() {
+                    column_spacing = (number(p, "spcCol", 0.) / 12700.).max(0.);
+                }
+                if let Some(warp) = child(p, "prstTxWarp") {
+                    fit_to_frame = warp.attribute("prst") == Some("textPlain");
                 }
                 if number(p, "rot", 0.).abs() > 0. {
                     ctx.issue(
@@ -110,9 +125,9 @@ pub(super) fn block<'a>(
                         "Independent text-body rotation is unsupported.",
                     );
                 }
-                if child(p, "prstTxWarp")
-                    .is_some_and(|n| n.attribute("prst") != Some("textNoShape"))
-                {
+                if child(p, "prstTxWarp").is_some_and(|n| {
+                    !matches!(n.attribute("prst"), Some("textNoShape" | "textPlain"))
+                }) {
                     ctx.issue(
                         "unsupported_pptx_text",
                         "Warped WordArt text is unsupported.",
@@ -127,7 +142,8 @@ pub(super) fn block<'a>(
             .is_none_or(|v| matches!(v, "horz" | "vert" | "vert270")),
         "unsupported vertical text orientation"
     );
-    let paragraphs = paragraphs(ctx, body, &styles, Some(base))?;
+    let paragraphs =
+        paragraphs_with_reduction(ctx, body, &styles, Some(base), line_space_reduction)?;
     let role = if paragraphs.iter().any(|p| p.bullet.is_some()) {
         "list"
     } else if matches!(role, "title" | "ctrTitle") {
@@ -136,6 +152,9 @@ pub(super) fn block<'a>(
         "text"
     };
     Ok(TextBlock {
+        columns,
+        column_spacing,
+        fit_to_frame,
         inset,
         vertical_alignment: anchor,
         mirror_x: false,
@@ -155,6 +174,16 @@ pub(super) fn paragraphs<'a>(
     body: Node<'a, 'a>,
     defaults: &[Node<'a, 'a>],
     base: Option<TextStyle>,
+) -> Result<Vec<Paragraph>> {
+    paragraphs_with_reduction(ctx, body, defaults, base, 0.)
+}
+
+fn paragraphs_with_reduction<'a>(
+    ctx: &mut Context<'_>,
+    body: Node<'a, 'a>,
+    defaults: &[Node<'a, 'a>],
+    base: Option<TextStyle>,
+    line_space_reduction: f64,
 ) -> Result<Vec<Paragraph>> {
     let mut out = Vec::new();
     for p in children(body, "p") {
@@ -211,6 +240,7 @@ pub(super) fn paragraphs<'a>(
             tab_stops: Vec::new(),
             break_latin: false,
         };
+        let mut percentage_spacing = true;
         for prop in &props {
             if let Some(v) = prop.attribute("algn") {
                 paragraph.alignment = v.into();
@@ -238,8 +268,14 @@ pub(super) fn paragraphs<'a>(
                 if let Some(n) = child(*prop, key) {
                     if let Some(n) = child(n, "spcPts") {
                         *slot = number(n, "val", 0.) / 100.;
+                        if key == "lnSpc" {
+                            percentage_spacing = false;
+                        }
                     } else if let Some(n) = child(n, "spcPct") {
                         *slot = percent(n, "val", 1.) * baseline;
+                        if key == "lnSpc" {
+                            percentage_spacing = true;
+                        }
                     }
                 }
             }
@@ -255,7 +291,19 @@ pub(super) fn paragraphs<'a>(
                 }
             }
         }
-        paragraph.bullet = bullet(ctx, &props, &style)?;
+        // DrawingML subtracts percentage points from percentage line spacing;
+        // fixed point spacing and paragraph before/after spacing are unaffected.
+        if percentage_spacing {
+            paragraph.line_spacing =
+                (paragraph.line_spacing - line_space_reduction * size * 1.2).max(0.);
+        }
+        if paragraph
+            .runs
+            .iter()
+            .any(|r| !r.text.is_empty() || r.math.is_some())
+        {
+            paragraph.bullet = bullet(ctx, &props, &style)?;
+        }
         if paragraph.rtl {
             std::mem::swap(&mut paragraph.margin_left, &mut paragraph.margin_right);
         }
@@ -396,6 +444,9 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
     if child(p, "noFill").is_some() {
         style.color = [0; 4];
         style.fill = None;
+    }
+    if let Some(highlight) = child(p, "highlight") {
+        style.highlight = ctx.theme.color(highlight, None);
     }
     if let Some(line) = child(p, "ln") {
         ctx.check_gradient(line);

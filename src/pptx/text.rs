@@ -33,6 +33,13 @@ macro_rules! character_properties {
                 Some(Brush::Solid { color }) => a::$choice::SolidFill(Box::new(solid(*color))),
                 Some(b) => a::$choice::GradientFill(Box::new(gradient(b))),
             }),
+            highlight: s.highlight.map(|c| {
+                Box::new(a::Highlight {
+                    highlight_choice: Some(a::HighlightChoice::RgbColorModelHex(Box::new(color(
+                        c,
+                    )))),
+                })
+            }),
             outline: s.outline.as_ref().map(|s| Box::new(outline(Some(s)))),
             latin_font: Some(a::LatinFont {
                 typeface: Some(s.font.clone()),
@@ -763,6 +770,14 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
                             direction: enumeration("t"),
                             ..Default::default()
                         }),
+                        ..Default::default()
+                    })
+                }),
+                column_count: (block.columns > 1).then_some(block.columns as i32),
+                column_spacing: (block.columns > 1).then(|| coordinate32(block.column_spacing)),
+                preset_text_warp: block.fit_to_frame.then(|| {
+                    Box::new(a::PresetTextWarp {
+                        preset: enumeration("textPlain"),
                         ..Default::default()
                     })
                 }),

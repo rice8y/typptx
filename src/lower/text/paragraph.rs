@@ -101,6 +101,7 @@ pub(in crate::lower) fn paragraph(
         }
         let info = text.font.info();
         let style = TextStyle {
+            highlight: None,
             rtl: unicode_bidi::BidiInfo::new(&text.text, None)
                 .paragraphs
                 .first()
