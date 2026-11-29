@@ -50,6 +50,53 @@ pub(super) fn shapes(
             stroke,
         })]);
     };
+    if geometry.tag_name().name() == "prstGeom" {
+        let definitions = parse(include_str!("../../../assets/ooxml/preset-shapes.xml"))?;
+        if let Some(definition) = child(
+            definitions.root_element(),
+            geometry.attribute("prst").unwrap_or(""),
+        ) {
+            let xml = definition.document().input_text();
+            let overrides: Vec<_> = child(geometry, "avLst")
+                .into_iter()
+                .flat_map(|n| children(n, "gd"))
+                .collect();
+            let mut custom = String::from(
+                "<custGeom xmlns:ns0=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><avLst>",
+            );
+            for gd in child(definition, "avLst")
+                .into_iter()
+                .flat_map(|n| children(n, "gd"))
+            {
+                if !overrides
+                    .iter()
+                    .any(|n| n.attribute("name") == gd.attribute("name"))
+                {
+                    custom.push_str(&xml[gd.range()]);
+                }
+            }
+            for gd in overrides {
+                custom.push_str(&format!(
+                    "<gd name=\"{}\" fmla=\"{}\"/>",
+                    gd.attribute("name").unwrap_or(""),
+                    gd.attribute("fmla")
+                        .unwrap_or("")
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('"', "&quot;")
+                ));
+            }
+            custom.push_str("</avLst>");
+            for name in ["gdLst", "pathLst"] {
+                if let Some(n) = child(definition, name) {
+                    custom.push_str(&xml[n.range()]);
+                }
+            }
+            custom.push_str("</custGeom>");
+            let document = parse(&custom)?;
+            return shapes(Some(document.root_element()), bounds, fill, stroke);
+        }
+    }
     let mut shapes = Vec::new();
     if geometry.tag_name().name() == "custGeom" {
         let paths = child(geometry, "pathLst").context("custom geometry has no paths")?;
@@ -123,7 +170,11 @@ pub(super) fn shapes(
                             rx >= 0. && ry >= 0. && sweep.abs() <= 360.001,
                             "invalid elliptical arc"
                         );
-                        cursor = arc(&mut commands, cursor, rx, ry, start, sweep);
+                        // Resolve ray angles in the path coordinate system,
+                        // before it is stretched to the shape's dimensions.
+                        let (start, sweep) =
+                            ellipse_sweep(value("wR")?, value("hR")?, start, sweep);
+                        cursor = parametric_arc(&mut commands, cursor, rx, ry, start, sweep);
                     }
                     "close" => commands.push(PathCommand::Close),
                     other => bail!("unsupported custom path command: {other}"),
@@ -183,6 +234,80 @@ fn preset(name: &str, w: f64, h: f64, node: Node<'_, '_>) -> Result<Vec<PathComm
         "ellipse" => {
             let mut c = vec![PathCommand::Move([w, h / 2.])];
             arc(&mut c, [w, h / 2.], w / 2., h / 2., 0., 360.);
+            c.push(PathCommand::Close);
+            c
+        }
+        "star4" => {
+            let a = adj("adj", 12_500.).clamp(0., 0.5) / 2_f64.sqrt();
+            let (cx, cy) = (w / 2., h / 2.);
+            polygon(&[
+                [0., cy],
+                [cx - w * a, cy - h * a],
+                [cx, 0.],
+                [cx + w * a, cy - h * a],
+                [w, cy],
+                [cx + w * a, cy + h * a],
+                [cx, h],
+                [cx - w * a, cy + h * a],
+            ])
+        }
+        "homePlate" => {
+            let x = w - (w.min(h) * adj("adj", 50_000.)).clamp(0., w);
+            polygon(&[[0., 0.], [x, 0.], [w, h / 2.], [x, h], [0., h]])
+        }
+        "teardrop" => {
+            let a = adj("adj", 100_000.).clamp(0., 2.);
+            let tip = [w * (1. + a) / 2., h * (1. - a) / 2.];
+            let mut c = vec![PathCommand::Move([0., h / 2.])];
+            arc(&mut c, [0., h / 2.], w / 2., h / 2., 180., 90.);
+            let quadratic = |start: [f64; 2], control: [f64; 2], end: [f64; 2]| {
+                PathCommand::Cubic([
+                    [
+                        start[0] + (control[0] - start[0]) * 2. / 3.,
+                        start[1] + (control[1] - start[1]) * 2. / 3.,
+                    ],
+                    [
+                        end[0] + (control[0] - end[0]) * 2. / 3.,
+                        end[1] + (control[1] - end[1]) * 2. / 3.,
+                    ],
+                    end,
+                ])
+            };
+            c.push(quadratic([w / 2., 0.], [(w / 2. + tip[0]) / 2., 0.], tip));
+            c.push(quadratic(tip, [w, (h / 2. + tip[1]) / 2.], [w, h / 2.]));
+            arc(&mut c, [w, h / 2.], w / 2., h / 2., 0., 180.);
+            c.push(PathCommand::Close);
+            c
+        }
+        "donut" => {
+            let d = w.min(h) * adj("adj", 25_000.).clamp(0., 0.5);
+            let mut c = vec![PathCommand::Move([0., h / 2.])];
+            arc(&mut c, [0., h / 2.], w / 2., h / 2., 180., 360.);
+            c.push(PathCommand::Close);
+            c.push(PathCommand::Move([d, h / 2.]));
+            arc(&mut c, [d, h / 2.], w / 2. - d, h / 2. - d, 180., -360.);
+            c.push(PathCommand::Close);
+            c
+        }
+        "frame" => {
+            let d = w.min(h) * adj("adj1", 12_500.).clamp(0., 0.5);
+            let mut c = rect_commands(w, h);
+            c.extend(polygon(&[[d, d], [d, h - d], [w - d, h - d], [w - d, d]]));
+            c
+        }
+        "pie" => {
+            let start = (adj("adj1", 0.) * 100_000. / 60_000.).clamp(0., 360.);
+            let end = (adj("adj2", 16_200_000.) * 100_000. / 60_000.).clamp(0., 360.);
+            let sweep = if end > start {
+                end - start
+            } else {
+                end - start + 360.
+            };
+            let a = ellipse_angle(w / 2., h / 2., start.to_radians());
+            let p = [w / 2. * (1. + a.cos()), h / 2. * (1. + a.sin())];
+            let mut c = vec![PathCommand::Move(p)];
+            arc(&mut c, p, w / 2., h / 2., start, sweep);
+            c.push(PathCommand::Line([w / 2., h / 2.]));
             c.push(PathCommand::Close);
             c
         }
@@ -310,9 +435,36 @@ fn arc(
     start: f64,
     sweep: f64,
 ) -> [f64; 2] {
-    let start = start.to_radians();
-    let steps = (sweep.abs() / 90.).ceil().max(1.) as usize;
-    let step = sweep.to_radians() / steps as f64;
+    let (start, sweep) = ellipse_sweep(rx, ry, start, sweep);
+    parametric_arc(commands, current, rx, ry, start, sweep)
+}
+
+fn ellipse_sweep(rx: f64, ry: f64, start: f64, sweep: f64) -> (f64, f64) {
+    // DrawingML specifies geometric (ray) angles, not the ellipse parameter.
+    // They coincide at the axes and on circles but differ elsewhere.
+    let end = ellipse_angle(rx, ry, (start + sweep).to_radians());
+    let start = ellipse_angle(rx, ry, start.to_radians());
+    let tau = std::f64::consts::TAU;
+    let delta = if sweep.abs() >= 359.99999 {
+        tau * sweep.signum()
+    } else if sweep >= 0. {
+        (end - start).rem_euclid(tau)
+    } else {
+        -(start - end).rem_euclid(tau)
+    };
+    (start, delta)
+}
+
+fn parametric_arc(
+    commands: &mut Vec<PathCommand>,
+    current: [f64; 2],
+    rx: f64,
+    ry: f64,
+    start: f64,
+    delta: f64,
+) -> [f64; 2] {
+    let steps = (delta.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.) as usize;
+    let step = delta / steps as f64;
     let center = [current[0] - rx * start.cos(), current[1] - ry * start.sin()];
     let mut end = current;
     for i in 0..steps {
@@ -333,6 +485,14 @@ fn arc(
         ]));
     }
     end
+}
+
+fn ellipse_angle(rx: f64, ry: f64, angle: f64) -> f64 {
+    if rx == 0. || ry == 0. {
+        angle
+    } else {
+        (rx * angle.sin()).atan2(ry * angle.cos())
+    }
 }
 
 fn guides(node: Node<'_, '_>, w: f64, h: f64) -> Result<BTreeMap<String, f64>> {

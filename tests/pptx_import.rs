@@ -195,6 +195,9 @@ fn shape(text: &str) -> String {
     )
 }
 fn fixture(body: &str, extras: Vec<(&str, String)>) -> Vec<u8> {
+    numbered_fixture(body, extras, 1)
+}
+fn numbered_fixture(body: &str, extras: Vec<(&str, String)>, number: i64) -> Vec<u8> {
     let mut parts = vec![
         (
             "_rels/.rels",
@@ -203,7 +206,7 @@ fn fixture(body: &str, extras: Vec<(&str, String)>) -> Vec<u8> {
         (
             "ppt/presentation.xml",
             format!(
-                "<p:presentation xmlns:p=\"{P}\" xmlns:r=\"{R}\"><p:sldIdLst><p:sldId id=\"256\" r:id=\"slide\"/></p:sldIdLst><p:sldSz cx=\"9144000\" cy=\"6858000\"/></p:presentation>"
+                "<p:presentation xmlns:p=\"{P}\" xmlns:r=\"{R}\" firstSlideNum=\"{number}\"><p:sldIdLst><p:sldId id=\"256\" r:id=\"slide\"/></p:sldIdLst><p:sldSz cx=\"9144000\" cy=\"6858000\"/></p:presentation>"
             ),
         ),
         (
@@ -645,4 +648,973 @@ fn rectangular_custom_picture_masks_keep_original_media_and_crop() {
             .iter()
             .any(|a| a.bytes == fs::read(dir.path().join("image.png")).unwrap())
     );
+}
+
+#[test]
+fn group_fills_follow_nested_groups_and_keep_child_overrides() {
+    let group = |id, fill: &str, body: &str| {
+        format!(
+            "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"{id}\" name=\"Group\"/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"9144000\" cy=\"6858000\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"9144000\" cy=\"6858000\"/></a:xfrm>{fill}</p:grpSpPr>{body}</p:grpSp>"
+        )
+    };
+    let inherited = shape("Inherited").replace("<a:noFill/>", "<a:grpFill/>");
+    let explicit = shape("Own color").replace("id=\"2\"", "id=\"3\"").replace(
+        "<a:noFill/>",
+        "<a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill>",
+    );
+    let inner = group(5, "<a:grpFill/>", &(inherited + &explicit));
+    let body = group(
+        4,
+        "<a:solidFill><a:srgbClr val=\"FF0000\"><a:alpha val=\"50000\"/></a:srgbClr></a:solidFill>",
+        &inner,
+    );
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let fills: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Shape(s) => s.fill.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fills,
+        vec![
+            Brush::Solid {
+                color: [255, 0, 0, 128]
+            },
+            Brush::Solid {
+                color: [0, 255, 0, 255]
+            }
+        ]
+    );
+    let (back, _) = compile_import(&p);
+    assert!(text(&back).contains("Inherited"));
+    assert!(text(&back).contains("Own color"));
+
+    // Without a parent fill, grpFill must not fall back to a theme fillRef.
+    let orphan = shape("No fill").replace("<a:noFill/>", "<a:grpFill/>");
+    let p = pptx::read(&fixture(&orphan, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert!(!elements(&p).iter().any(|e| matches!(e, Element::Shape(_))));
+    assert_eq!(text(&p), "No fill");
+}
+
+#[test]
+fn layout_placeholders_match_master_types_with_independent_indices() {
+    let placeholder = |kind: &str, idx: u32, value: &str, x: Option<u32>| {
+        let source = shape(value)
+            .replace("id=\"2\"", &format!("id=\"{}\"", idx + 100))
+            .replace(
+                "<p:nvPr/>",
+                &format!("<p:nvPr><p:ph type=\"{kind}\" idx=\"{idx}\"/></p:nvPr>"),
+            );
+        if let Some(x) = x {
+            source.replace("x=\"127000\"", &format!("x=\"{}\"", x * 12700))
+        } else {
+            let start = source.find("<p:spPr>").unwrap();
+            let end = source.find("</p:spPr>").unwrap() + "</p:spPr>".len();
+            format!("{}<p:spPr/>{}", &source[..start], &source[end..])
+        }
+    };
+    let mut actual = String::new();
+    let mut layout = String::new();
+    let mut master = placeholder("body", 12, "Wrong master", Some(900));
+    for (kind, layout_idx, master_idx, value, x) in [
+        ("dt", 10, 2, "Date", 10),
+        ("ftr", 11, 3, "Footer", 20),
+        ("sldNum", 12, 4, "18", 30),
+    ] {
+        // PowerPoint can omit the type on the slide; the matching layout
+        // supplies it before the master lookup.
+        actual.push_str(
+            &placeholder(kind, layout_idx, value, None).replace(&format!(" type=\"{kind}\""), ""),
+        );
+        layout.push_str(&placeholder(kind, layout_idx, "Layout prompt", None));
+        master.push_str(&placeholder(kind, master_idx, "Master prompt", Some(x)));
+    }
+    let p = pptx::read(&fixture(&actual, vec![
+        ("ppt/slides/_rels/slide1.xml.rels", rels(&[("layout", "slideLayout", "../slideLayouts/layout.xml")])),
+        ("ppt/slideLayouts/layout.xml", format!("<p:sldLayout xmlns:p=\"{P}\" xmlns:a=\"{A}\"><p:cSld><p:spTree>{layout}</p:spTree></p:cSld></p:sldLayout>")),
+        ("ppt/slideLayouts/_rels/layout.xml.rels", rels(&[("master", "slideMaster", "../slideMasters/master.xml")])),
+        ("ppt/slideMasters/master.xml", format!("<p:sldMaster xmlns:p=\"{P}\" xmlns:a=\"{A}\"><p:cSld><p:spTree>{master}</p:spTree></p:cSld></p:sldMaster>")),
+    ])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let positions: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Text(t) => Some((t.paragraphs[0].runs[0].text.as_str(), t.bounds.x)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(positions, vec![("Date", 10.), ("Footer", 20.), ("18", 30.)]);
+    assert!(!text(&p).contains("prompt"));
+}
+
+fn with_image(bytes: Vec<u8>, name: &str, image: &[u8]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new_append(Cursor::new(bytes)).unwrap();
+    zip.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(image).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+fn sample_png() -> Vec<u8> {
+    let bitmap = image::RgbaImage::from_fn(3, 1, |x, _| match x {
+        0 => image::Rgba([0, 0, 0, 255]),
+        1 => image::Rgba([255, 255, 255, 128]),
+        _ => image::Rgba([255, 0, 0, 255]),
+    });
+    let mut bytes = Cursor::new(Vec::new());
+    bitmap
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn picture_filled_shapes_keep_crops_borders_and_editable_text() {
+    let png = sample_png();
+    let body = shape("Editable label").replace("<a:noFill/>", "<a:blipFill><a:blip r:embed=\"image\"/><a:srcRect l=\"25000\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"123456\"/></a:solidFill></a:ln>");
+    let bytes = with_image(
+        fixture(
+            &body,
+            vec![(
+                "ppt/slides/_rels/slide1.xml.rels",
+                rels(&[("image", "image", "../media/pixel.png")]),
+            )],
+        ),
+        "ppt/media/pixel.png",
+        &png,
+    );
+    let p = pptx::read(&bytes).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert!(
+        matches!(&p.slides[0].elements[0], Element::Picture { bounds, bytes, clip: Some(_), .. } if bytes == &png && (bounds.width - 400.).abs() < 0.001)
+    );
+    assert!(
+        matches!(&p.slides[0].elements[1], Element::Shape(s) if s.fill.is_none() && s.stroke.is_some())
+    );
+    assert_eq!(text(&p), "Editable label");
+    let (back, _) = compile_import(&p);
+    assert!(text(&back).contains("Editable label"));
+    assert!(
+        elements(&back)
+            .iter()
+            .any(|e| matches!(e, Element::Picture { .. }))
+    );
+}
+
+#[test]
+fn inherited_picture_fills_resolve_relationships_in_the_layout_part() {
+    let png = sample_png();
+    let template = shape("Prompt")
+        .replace("<p:nvPr/>", "<p:nvPr><p:ph idx=\"7\"/></p:nvPr>")
+        .replace("<a:noFill/>", "<a:blipFill><a:blip r:embed=\"image\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>");
+    let actual = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Image\"/><p:nvPr><p:ph idx=\"7\"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>";
+    let bytes = with_image(
+        fixture(
+            actual,
+            vec![
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[
+                        ("layout", "slideLayout", "../slideLayouts/layout.xml"),
+                        ("image", "image", "../media/missing.png"),
+                    ]),
+                ),
+                (
+                    "ppt/slideLayouts/layout.xml",
+                    format!(
+                        "<p:sldLayout xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"><p:cSld><p:spTree>{template}</p:spTree></p:cSld></p:sldLayout>"
+                    ),
+                ),
+                (
+                    "ppt/slideLayouts/_rels/layout.xml.rels",
+                    rels(&[("image", "image", "../media/pixel.png")]),
+                ),
+            ],
+        ),
+        "ppt/media/pixel.png",
+        &png,
+    );
+    let p = pptx::read(&bytes).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert!(matches!(&p.slides[0].elements[0], Element::Picture { bytes, .. } if bytes == &png));
+}
+
+#[test]
+fn bitmap_fills_keep_grayscale_duotone_and_opacity_effects() {
+    let png = sample_png();
+    for (effects, expected) in [
+        (
+            "<a:duotone><a:srgbClr val=\"123456\"/><a:srgbClr val=\"ABCDEF\"/></a:duotone><a:alphaModFix amt=\"50000\"/>",
+            [[18, 52, 86, 128], [171, 205, 239, 64]],
+        ),
+        (
+            "<a:grayscl/><a:alphaModFix amt=\"50000\"/>",
+            [[0, 0, 0, 128], [255, 255, 255, 64]],
+        ),
+    ] {
+        let body = shape("").replace("<a:noFill/>", &format!("<a:blipFill><a:blip r:embed=\"image\">{effects}</a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>"));
+        let bytes = with_image(
+            fixture(
+                &body,
+                vec![(
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("image", "image", "../media/pixel.png")]),
+                )],
+            ),
+            "ppt/media/pixel.png",
+            &png,
+        );
+        let p = pptx::read(&bytes).unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        let Element::Picture {
+            bytes, extension, ..
+        } = &p.slides[0].elements[0]
+        else {
+            panic!("missing picture")
+        };
+        assert_eq!(extension, "png");
+        let bitmap = image::load_from_memory(bytes).unwrap().to_rgba8();
+        assert_eq!(bitmap.get_pixel(0, 0).0, expected[0]);
+        assert_eq!(bitmap.get_pixel(1, 0).0, expected[1]);
+        if effects.contains("grayscl") {
+            let pixel = bitmap.get_pixel(2, 0);
+            assert_eq!(pixel[0], pixel[1]);
+            assert_eq!(pixel[1], pixel[2]);
+        }
+    }
+}
+
+#[test]
+fn rotated_connectors_with_zero_height_generate_valid_typst() {
+    let connector = "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"2\" name=\"Line\"/></p:nvCxnSpPr><p:spPr><a:xfrm rot=\"5400000\"><a:off x=\"1270000\" y=\"1270000\"/><a:ext cx=\"1270000\" cy=\"0\"/></a:xfrm><a:prstGeom prst=\"line\"/><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill></a:ln></p:spPr></p:cxnSp>";
+    let p = pptx::read(&fixture(connector, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let Element::Group(group) = &p.slides[0].elements[0] else {
+        panic!("missing rotated connector")
+    };
+    assert_eq!(group.bounds.x + group.bounds.width / 2., 150.);
+    assert_eq!(group.bounds.y + group.bounds.height / 2., 100.);
+    assert_eq!(group.rotation, 90.);
+    let (back, _) = compile_import(&p);
+    assert!(
+        elements(&back)
+            .iter()
+            .any(|e| matches!(e, Element::Shape(s) if s.stroke.is_some()))
+    );
+}
+
+#[test]
+fn deeply_nested_groups_compile_with_the_generated_touying_theme() {
+    let mut p = compile("Deeply grouped text");
+    for _ in 0..6 {
+        let children = std::mem::take(&mut p.slides[0].elements);
+        p.slides[0].elements = vec![Element::group(children)];
+    }
+    let (back, _) = compile_import(&p);
+    assert_eq!(back.slides.len(), 1);
+    assert!(text(&back).contains("Deeply grouped text"));
+}
+
+fn transformed_group(body: &str, attributes: &str) -> String {
+    format!(
+        "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"100\" name=\"Group\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm {attributes}><a:off x=\"1270000\" y=\"1905000\"/><a:ext cx=\"5080000\" cy=\"635000\"/><a:chOff x=\"63500\" y=\"127000\"/><a:chExt cx=\"2540000\" cy=\"1270000\"/></a:xfrm></p:grpSpPr>{body}</p:grpSp>"
+    )
+}
+
+#[test]
+fn group_resize_reflows_text_without_scaling_fonts_or_insets() {
+    let body = shape("Wide frame")
+        .replace("cx=\"3810000\"", "cx=\"1270000\"")
+        .replace("lIns=\"0\"", "lIns=\"38100\"");
+    let p = pptx::read(&fixture(&transformed_group(&body, ""), vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let text = elements(&p)
+        .into_iter()
+        .find_map(|e| match e {
+            Element::Text(t) => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        text.bounds,
+        Rect {
+            x: 110.,
+            y: 155.,
+            width: 200.,
+            height: 50.
+        }
+    );
+    assert_eq!(text.inset[3], 3.);
+    assert_eq!(text.paragraphs[0].runs[0].style.size, 18.);
+    let (back, _) = compile_import(&p);
+    let runs: Vec<_> = elements(&back)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Text(t) => Some(t),
+            _ => None,
+        })
+        .flat_map(|t| &t.paragraphs)
+        .flat_map(|p| &p.runs)
+        .collect();
+    assert!(runs.iter().all(|r| (r.style.size - 18.).abs() < 1e-6));
+    assert_eq!(
+        runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+        "Wide frame"
+    );
+}
+
+#[test]
+fn reflected_nested_groups_keep_text_readable_and_rotations_intact() {
+    for (outer, inner, mirrored) in [
+        ("flipH=\"1\"", "", true),
+        ("flipV=\"1\"", "", true),
+        ("flipH=\"1\" flipV=\"1\"", "", false),
+        ("flipH=\"1\"", "flipH=\"1\"", false),
+    ] {
+        let body = transformed_group(&shape("Readable"), &format!("rot=\"1800000\" {inner}"));
+        let p = pptx::read(&fixture(&transformed_group(&body, outer), vec![])).unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        let all = elements(&p);
+        let text = all
+            .iter()
+            .find_map(|e| match e {
+                Element::Text(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(text.mirror_x, mirrored);
+        assert!(
+            all.iter()
+                .any(|e| matches!(e, Element::Group(g) if g.rotation == 30.))
+        );
+        for e in all {
+            if let Element::Group(g) = e {
+                assert_eq!(g.bounds, g.content_bounds);
+            }
+        }
+        compile_import(&p);
+    }
+}
+
+fn decorated_line(ends: &str, geometry: &str) -> String {
+    format!(
+        "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"9\" name=\"Arrow\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x=\"1270000\" y=\"1270000\"/><a:ext cx=\"1270000\" cy=\"0\"/></a:xfrm>{geometry}<a:noFill/><a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"FF0000\"><a:alpha val=\"50000\"/></a:srgbClr></a:solidFill>{ends}</a:ln></p:spPr></p:cxnSp>"
+    )
+}
+
+#[test]
+fn arrowheads_preserve_endpoints_sizes_alpha_and_editable_geometry() {
+    let body = decorated_line(
+        "<a:headEnd type=\"triangle\" w=\"sm\" len=\"sm\"/><a:tailEnd type=\"triangle\" w=\"lg\" len=\"lg\"/>",
+        "<a:prstGeom prst=\"line\"/>",
+    );
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let shapes: Vec<_> = elements(&p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Shape(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shapes.len(), 3);
+    assert_eq!(
+        shapes[0].commands,
+        [PathCommand::Move([4., 0.]), PathCommand::Line([90., 0.])]
+    );
+    for (shape, tip) in shapes[1..].iter().zip([[100., 100.], [200., 100.]]) {
+        let PathCommand::Move(p) = shape.commands[0] else {
+            panic!("missing tip")
+        };
+        assert_eq!([shape.bounds.x + p[0], shape.bounds.y + p[1]], tip);
+        assert!(shape.bounds.width > 0. && shape.bounds.height > 0.);
+    }
+    for s in &shapes[1..] {
+        assert_eq!(
+            s.fill,
+            Some(Brush::Solid {
+                color: [255, 0, 0, 128]
+            })
+        );
+        assert!(s.stroke.is_none());
+        assert_eq!(s.commands.last(), Some(&PathCommand::Close));
+    }
+    let native = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    assert!(native.diagnostics.is_empty(), "{:?}", native.diagnostics);
+    let native_heads: Vec<_> = elements(&native)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Shape(s) if s.fill.is_some() => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(native_heads.len(), 2);
+    for (before, after) in shapes[1..].iter().zip(native_heads) {
+        assert_eq!(before.bounds, after.bounds);
+        assert_eq!(before.commands, after.commands);
+    }
+    let (back, _) = compile_import(&p);
+    assert!(
+        elements(&back)
+            .iter()
+            .all(|e| !matches!(e, Element::Picture { .. } | Element::Drawing { .. }))
+    );
+}
+
+#[test]
+fn curved_and_degenerate_connectors_support_all_line_end_types() {
+    let geometry = "<a:custGeom><a:pathLst><a:path w=\"100\" h=\"100\" fill=\"none\"><a:moveTo><a:pt x=\"0\" y=\"0\"/></a:moveTo><a:cubicBezTo><a:pt x=\"0\" y=\"0\"/><a:pt x=\"60\" y=\"100\"/><a:pt x=\"100\" y=\"100\"/></a:cubicBezTo></a:path></a:pathLst></a:custGeom>";
+    for kind in ["triangle", "stealth", "diamond", "oval", "arrow", "none"] {
+        let body = decorated_line(
+            &format!("<a:headEnd type=\"{kind}\"/><a:tailEnd type=\"{kind}\"/>"),
+            geometry,
+        )
+        .replace("cy=\"0\"", "cy=\"1270000\"");
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        assert!(p.diagnostics.is_empty(), "{kind}: {:?}", p.diagnostics);
+        assert_eq!(
+            p.slides[0].elements.len(),
+            if kind == "none" { 1 } else { 3 }
+        );
+        compile_import(&p);
+    }
+    for width in ["0", "1270"] {
+        let body = decorated_line(
+            "<a:headEnd type=\"triangle\"/><a:tailEnd type=\"triangle\"/>",
+            "<a:prstGeom prst=\"line\"/>",
+        )
+        .replace("<a:ext cx=\"1270000\"", &format!("<a:ext cx=\"{width}\""));
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        compile_import(&p);
+    }
+}
+
+fn rendered_samples(p: &Presentation, points: &[[u32; 2]]) -> Vec<[u8; 4]> {
+    let bundle = typst_source::write_with_options(
+        p,
+        "assets",
+        &typst_source::Options {
+            slide_package: typst_source::SlidePackage::Plain,
+        },
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for asset in &bundle.assets {
+        let path = dir.path().join(&asset.path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, &asset.bytes).unwrap();
+    }
+    let path = dir.path().join("render.typ");
+    fs::write(&path, &bundle.source).unwrap();
+    let document = CompilerWorld::new(&path, None, &[], &[])
+        .unwrap()
+        .compile()
+        .unwrap()
+        .0;
+    let bitmap = typst_render::render(&document.pages()[0], &Default::default());
+    points
+        .iter()
+        .map(|[x, y]| {
+            let p = bitmap.pixel(x * 2, y * 2).unwrap();
+            let paper = 255 - p.alpha();
+            [
+                p.red().saturating_add(paper),
+                p.green().saturating_add(paper),
+                p.blue().saturating_add(paper),
+                255,
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn picture_masks_and_fill_offsets_clip_pixels_without_rasterizing_the_source() {
+    let mut buffer = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]))
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .unwrap();
+    let png = buffer.into_inner();
+    for (geometry, fill_rect, crop, points, colors) in [
+        (
+            "ellipse",
+            "",
+            "",
+            vec![[160, 70], [12, 22], [300, 110]],
+            vec![[255, 0, 0, 255], [255, 255, 255, 255], [255, 255, 255, 255]],
+        ),
+        (
+            "rect",
+            "l=\"10000\" r=\"10000\"",
+            "l=\"25000\"",
+            vec![[160, 70], [20, 70], [300, 70]],
+            vec![[255, 0, 0, 255], [255, 255, 255, 255], [255, 255, 255, 255]],
+        ),
+        (
+            "ellipse",
+            "l=\"10000\" r=\"10000\"",
+            "l=\"25000\"",
+            vec![[160, 70], [20, 70], [300, 70], [45, 25]],
+            vec![
+                [255, 0, 0, 255],
+                [255, 255, 255, 255],
+                [255, 255, 255, 255],
+                [255, 255, 255, 255],
+            ],
+        ),
+    ] {
+        let body = shape("").replace("prst=\"rect\"", &format!("prst=\"{geometry}\""))
+            .replace("<a:noFill/>",&format!("<a:blipFill><a:blip r:embed=\"image\"/><a:srcRect {crop}/><a:stretch><a:fillRect {fill_rect}/></a:stretch></a:blipFill>"));
+        let p = pptx::read(&with_image(
+            fixture(
+                &body,
+                vec![(
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("image", "image", "../media/red.png")]),
+                )],
+            ),
+            "ppt/media/red.png",
+            &png,
+        ))
+        .unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        assert_eq!(
+            rendered_samples(&p, &points),
+            colors,
+            "{geometry} {fill_rect}"
+        );
+        let bundle = typst_source::write(&p, "assets").unwrap();
+        assert!(bundle.assets.iter().any(|a| a.bytes == png));
+        compile_import(&p);
+    }
+}
+
+#[test]
+fn inherited_background_images_resolve_their_own_relationships() {
+    let png = sample_png();
+    let background = "<p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"image\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg>";
+    let layout = slide("")
+        .replace("p:sld", "p:sldLayout")
+        .replace("<p:spTree>", &format!("{background}<p:spTree>"));
+    let bytes = with_image(
+        fixture(
+            &shape("Foreground"),
+            vec![
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[
+                        ("layout", "slideLayout", "../slideLayouts/layout.xml"),
+                        ("image", "image", "../media/missing.png"),
+                    ]),
+                ),
+                ("ppt/slideLayouts/layout.xml", layout),
+                (
+                    "ppt/slideLayouts/_rels/layout.xml.rels",
+                    rels(&[("image", "image", "../media/background.png")]),
+                ),
+            ],
+        ),
+        "ppt/media/background.png",
+        &png,
+    );
+    let p = pptx::read(&bytes).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert!(
+        matches!(&p.slides[0].elements[0], Element::Picture {bytes,bounds,..} if bytes==&png && bounds.width==720. && bounds.height==540.)
+    );
+    let (back, _) = compile_import(&p);
+    assert!(text(&back).contains("Foreground"));
+}
+
+#[test]
+fn mislabeled_raster_assets_use_the_actual_encoding() {
+    let mut image = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(10, 10, image::Rgb([255, 0, 0]))
+        .write_to(&mut image, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = image.into_inner();
+    let body = shape("").replace(
+        "<a:noFill/>",
+        "<a:blipFill><a:blip r:embed=\"image\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>",
+    );
+    let p = pptx::read(&with_image(
+        fixture(
+            &body,
+            vec![(
+                "ppt/slides/_rels/slide1.xml.rels",
+                rels(&[("image", "image", "../media/mislabeled.png")]),
+            )],
+        ),
+        "ppt/media/mislabeled.png",
+        &jpeg,
+    ))
+    .unwrap();
+    assert!(
+        matches!(&p.slides[0].elements[0],Element::Picture{bytes,extension,..} if bytes==&jpeg && matches!(extension.as_str(),"jpg"|"jpeg"))
+    );
+    compile_import(&p);
+}
+
+#[test]
+fn gradient_end_colors_extend_to_the_edges_of_the_shape() {
+    for stops in [
+        "<a:gs pos=\"20000\"><a:srgbClr val=\"ff0000\"/></a:gs><a:gs pos=\"80000\"><a:srgbClr val=\"0000ff\"/></a:gs>",
+        "<a:gs pos=\"50000\"><a:srgbClr val=\"ff0000\"/></a:gs>",
+    ] {
+        let body = shape("").replace(
+            "<a:noFill/>",
+            &format!(
+                "<a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang=\"0\" scaled=\"1\"/></a:gradFill>"
+            ),
+        );
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        let colors = rendered_samples(&p, &[[20, 70], [300, 70]]);
+        assert_eq!(colors[0], [255, 0, 0, 255]);
+        assert_eq!(
+            colors[1],
+            if stops.contains("0000ff") {
+                [0, 0, 255, 255]
+            } else {
+                [255, 0, 0, 255]
+            }
+        );
+        compile_import(&p);
+    }
+}
+
+#[test]
+fn additional_preset_shapes_preserve_holes_adjustments_and_ellipse_angles() {
+    for preset in ["star4", "homePlate", "teardrop", "donut", "frame", "pie"] {
+        let body = shape("")
+            .replace("prst=\"rect\"", &format!("prst=\"{preset}\""))
+            .replace(
+                "<a:noFill/>",
+                "<a:solidFill><a:srgbClr val=\"ff0000\"/></a:solidFill>",
+            );
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        assert!(p.diagnostics.is_empty(), "{preset}: {:?}", p.diagnostics);
+        if matches!(preset, "donut" | "frame") {
+            assert_eq!(rendered_samples(&p, &[[160, 70]])[0], [255, 255, 255, 255]);
+        }
+        compile_import(&p);
+    }
+    let body=shape("").replace("<a:prstGeom prst=\"rect\"/>","<a:prstGeom prst=\"pie\"><a:avLst><a:gd name=\"adj1\" fmla=\"val 2700000\"/><a:gd name=\"adj2\" fmla=\"val 5400000\"/></a:avLst></a:prstGeom>")
+        .replace("<a:noFill/>","<a:solidFill><a:srgbClr val=\"ff0000\"/></a:solidFill>");
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    let Element::Shape(s) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    let PathCommand::Move(start) = s.commands[0] else {
+        panic!()
+    };
+    assert!(
+        ((start[0] - 150.) - (start[1] - 50.)).abs() < 1e-8,
+        "45 degree ray: {start:?}"
+    );
+    let PathCommand::Cubic(points) = s.commands[1] else {
+        panic!()
+    };
+    assert!((points[2][0] - 150.).abs() < 1e-8 && (points[2][1] - 100.).abs() < 1e-8);
+}
+
+#[test]
+fn slide_number_fields_use_presentation_numbering_instead_of_cached_tokens() {
+    let body = shape("").replace(
+        "<a:r><a:t></a:t></a:r>",
+        "<a:fld type=\"slidenum\" id=\"n\"><a:t>‹#›</a:t></a:fld>",
+    );
+    let bytes = numbered_fixture(&body, vec![], 12);
+    let p = pptx::read(&bytes).unwrap();
+    assert_eq!(text(&p), "12");
+}
+
+#[test]
+fn table_tracks_are_not_scaled_to_stale_graphic_frame_extents() {
+    let body = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"2\" name=\"Grid\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"127000\" y=\"254000\"/><a:ext cx=\"3000000\" cy=\"3000000\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w=\"3810000\"/><a:gridCol w=\"5080000\"/></a:tblGrid><a:tr h=\"6350000\"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>";
+    let body = body.replace(
+        "<a:tcPr/>",
+        "<a:tcPr><a:solidFill><a:srgbClr val=\"ff0000\"/></a:solidFill></a:tcPr>",
+    );
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let Element::Table(t) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    assert_eq!(t.column_widths, vec![300., 400.]);
+    assert_eq!(t.row_heights, vec![500.]);
+    assert_eq!(
+        [t.bounds.x, t.bounds.y, t.bounds.width, t.bounds.height],
+        [10., 20., 700., 500.]
+    );
+    let (back, _) = compile_import(&p);
+    assert!(elements(&back).iter().any(|e| matches!(e, Element::Table(t) if (t.bounds.width-700.).abs()<0.01 && (t.bounds.height-500.).abs()<0.01)));
+}
+
+#[test]
+fn custom_arc_angles_are_resolved_before_nonuniform_path_scaling() {
+    let body = shape("").replace("<a:prstGeom prst=\"rect\"/>", "<a:custGeom><a:avLst/><a:gdLst/><a:pathLst><a:path w=\"100\" h=\"100\"><a:moveTo><a:pt x=\"100\" y=\"50\"/></a:moveTo><a:arcTo wR=\"50\" hR=\"50\" stAng=\"0\" swAng=\"2700000\"/></a:path></a:pathLst></a:custGeom>")
+        .replace("<a:noFill/>","<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"ff0000\"/></a:solidFill></a:ln>");
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    let Element::Shape(s) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    let PathCommand::Cubic(points) = s.commands[1] else {
+        panic!()
+    };
+    assert!((points[2][0] - 150. * (1. + 2_f64.sqrt() / 2.)).abs() < 1e-8);
+    assert!((points[2][1] - 50. * (1. + 2_f64.sqrt() / 2.)).abs() < 1e-8);
+}
+
+#[test]
+fn identity_picture_opacity_preserves_original_compressed_media() {
+    let png = sample_png();
+    for effect in ["<a:alphaModFix/>", "<a:alphaModFix amt=\"100000\"/>"] {
+        let body=shape("").replace("<a:noFill/>",&format!("<a:blipFill><a:blip r:embed=\"image\">{effect}</a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>"));
+        let p = pptx::read(&with_image(
+            fixture(
+                &body,
+                vec![(
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("image", "image", "../media/sample.png")]),
+                )],
+            ),
+            "ppt/media/sample.png",
+            &png,
+        ))
+        .unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        assert!(matches!(&p.slides[0].elements[0],Element::Picture{bytes,..} if bytes==&png));
+    }
+}
+
+#[test]
+fn rotated_frames_larger_than_the_slide_keep_their_own_pivot() {
+    let body = shape("")
+        .replace("<a:xfrm>", "<a:xfrm rot=\"5400000\">")
+        .replace(
+            "<a:off x=\"127000\" y=\"254000\"/>",
+            "<a:off x=\"4318000\" y=\"-1651000\"/>",
+        )
+        .replace(
+            "<a:ext cx=\"3810000\" cy=\"1270000\"/>",
+            "<a:ext cx=\"508000\" cy=\"10160000\"/>",
+        )
+        .replace(
+            "<a:noFill/>",
+            "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>",
+        );
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    let pixels = rendered_samples(&p, &[[100, 270], [100, 140], [600, 270]]);
+    assert_eq!(
+        pixels,
+        vec![[255, 0, 0, 255], [255, 255, 255, 255], [255, 0, 0, 255]]
+    );
+}
+
+#[test]
+fn official_presets_and_singular_line_groups_preserve_geometry() {
+    for name in [
+        "flowChartAlternateProcess",
+        "flowChartDelay",
+        "blockArc",
+        "round2SameRect",
+        "leftBrace",
+        "wedgeRectCallout",
+        "wedgeEllipseCallout",
+    ] {
+        let body = shape("")
+            .replace("prst=\"rect\"", &format!("prst=\"{name}\""))
+            .replace(
+                "<a:noFill/>",
+                "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>",
+            );
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        assert!(p.diagnostics.is_empty(), "{name}: {:?}", p.diagnostics);
+        assert!(
+            elements(&p)
+                .iter()
+                .any(|e| matches!(e,Element::Shape(s) if s.commands.len()>2))
+        );
+        compile_import(&p);
+    }
+    let line = shape("")
+        .replace("prst=\"rect\"", "prst=\"line\"")
+        .replace("cy=\"1270000\"", "cy=\"0\"")
+        .replace(
+            "<a:noFill/>",
+            "<a:ln><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>",
+        );
+    let body = format!(
+        "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"10\" name=\"lines\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"127000\" y=\"127000\"/><a:ext cx=\"3810000\" cy=\"0\"/><a:chOff x=\"127000\" y=\"254000\"/><a:chExt cx=\"3810000\" cy=\"0\"/></a:xfrm></p:grpSpPr>{line}</p:grpSp>"
+    );
+    let p = pptx::read(&fixture(&body, vec![])).unwrap();
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let Element::Group(g) = &p.slides[0].elements[0] else {
+        panic!()
+    };
+    assert!((g.elements[0].bounds().y - 10.).abs() < 0.001);
+    compile_import(&p);
+}
+
+#[test]
+fn off_frame_radial_focus_is_diagnosed_without_a_clamped_replacement() {
+    for path in ["circle", "rect"] {
+        let gradient = format!(
+            "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FFFFFF\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"000000\"/></a:gs></a:gsLst><a:path path=\"{path}\"><a:fillToRect l=\"20000\" t=\"-80000\" r=\"40000\" b=\"180000\"/></a:path></a:gradFill>"
+        );
+        let body = shape("").replace("<a:noFill/>", &gradient);
+        let p = pptx::read(&fixture(&body, vec![])).unwrap();
+        assert!(
+            p.diagnostics
+                .iter()
+                .any(|d| d.code == "unsupported_pptx_gradient")
+        );
+        assert!(!elements(&p).iter().any(|e| matches!(
+            e,
+            Element::Shape(VectorShape {
+                fill: Some(Brush::Radial { .. }),
+                ..
+            })
+        )));
+    }
+}
+
+#[test]
+fn empty_local_line_properties_keep_the_theme_line_color_width_and_dash() {
+    let theme = format!(
+        "<a:theme xmlns:a=\"{A}\"><a:themeElements><a:fmtScheme><a:lnStyleLst><a:ln w=\"38100\" cap=\"rnd\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"dash\"/></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"
+    );
+    for (line, width) in [("<a:ln/>", 3.), ("<a:ln w=\"25400\"/>", 2.)] {
+        let body=shape("").replace("</p:spPr>",&format!("{line}</p:spPr><p:style><a:lnRef idx=\"1\"><a:srgbClr val=\"FFCC00\"/></a:lnRef></p:style>"));
+        let p = pptx::read(&fixture(
+            &body,
+            vec![
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("layout", "slideLayout", "../slideLayouts/layout.xml")]),
+                ),
+                (
+                    "ppt/slideLayouts/layout.xml",
+                    format!(
+                        "<p:sldLayout xmlns:p=\"{P}\"><p:cSld><p:spTree/></p:cSld></p:sldLayout>"
+                    ),
+                ),
+                (
+                    "ppt/slideLayouts/_rels/layout.xml.rels",
+                    rels(&[("master", "slideMaster", "../slideMasters/master.xml")]),
+                ),
+                (
+                    "ppt/slideMasters/master.xml",
+                    format!(
+                        "<p:sldMaster xmlns:p=\"{P}\"><p:cSld><p:spTree/></p:cSld></p:sldMaster>"
+                    ),
+                ),
+                (
+                    "ppt/slideMasters/_rels/master.xml.rels",
+                    rels(&[("theme", "theme", "../theme/theme.xml")]),
+                ),
+                ("ppt/theme/theme.xml", theme.clone()),
+            ],
+        ))
+        .unwrap();
+        let Element::Shape(s) = &p.slides[0].elements[0] else {
+            panic!()
+        };
+        let stroke = s.stroke.as_ref().unwrap();
+        assert_eq!(
+            stroke.paint,
+            Brush::Solid {
+                color: [255, 204, 0, 255]
+            }
+        );
+        assert_eq!(stroke.width, width);
+        assert_eq!(stroke.dash, vec![width * 4., width * 3.]);
+        assert_eq!(stroke.cap, "rnd");
+    }
+}
+
+#[test]
+fn imported_gradients_interpolate_in_srgb() {
+    for kind in [
+        "<a:lin ang=\"0\" scaled=\"0\"/>",
+        "<a:path path=\"circle\"><a:fillToRect l=\"50000\" t=\"50000\" r=\"50000\" b=\"50000\"/></a:path>",
+    ] {
+        let gradient = format!(
+            "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst>{kind}</a:gradFill>"
+        );
+        let p = pptx::read(&fixture(
+            &shape("").replace("<a:noFill/>", &gradient),
+            vec![],
+        ))
+        .unwrap();
+        let point = if kind.contains("a:lin") {
+            [160, 70]
+        } else {
+            [235, 70]
+        };
+        let color = rendered_samples(&p, &[point])[0];
+        assert!(
+            (i32::from(color[0]) - 128).abs() <= 4
+                && color[1] <= 2
+                && (i32::from(color[2]) - 128).abs() <= 4,
+            "{color:?}"
+        );
+    }
+}
+
+#[test]
+fn inherited_effects_are_reported_and_empty_effect_lists_clear_them() {
+    let theme = format!(
+        "<a:theme xmlns:a=\"{A}\"><a:themeElements><a:fmtScheme><a:effectStyleLst><a:effectStyle><a:effectLst><a:outerShdw blurRad=\"50000\"><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst></a:fmtScheme></a:themeElements></a:theme>"
+    );
+    for explicit_none in [false, true] {
+        let mut body = shape("Editable text").replace(
+            "</p:spPr>",
+            "</p:spPr><p:style><a:effectRef idx=\"1\"/></p:style>",
+        );
+        if explicit_none {
+            body = body.replace("<a:noFill/>", "<a:noFill/><a:effectLst/>");
+        }
+        let p = pptx::read(&fixture(
+            &body,
+            vec![
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    rels(&[("layout", "slideLayout", "../slideLayouts/layout.xml")]),
+                ),
+                (
+                    "ppt/slideLayouts/layout.xml",
+                    format!(
+                        "<p:sldLayout xmlns:p=\"{P}\"><p:cSld><p:spTree/></p:cSld></p:sldLayout>"
+                    ),
+                ),
+                (
+                    "ppt/slideLayouts/_rels/layout.xml.rels",
+                    rels(&[("master", "slideMaster", "../slideMasters/master.xml")]),
+                ),
+                (
+                    "ppt/slideMasters/master.xml",
+                    format!(
+                        "<p:sldMaster xmlns:p=\"{P}\"><p:cSld><p:spTree/></p:cSld></p:sldMaster>"
+                    ),
+                ),
+                (
+                    "ppt/slideMasters/_rels/master.xml.rels",
+                    rels(&[("theme", "theme", "../theme/theme.xml")]),
+                ),
+                ("ppt/theme/theme.xml", theme.clone()),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            p.diagnostics.iter().any(|d| d.code == "pptx_effects"),
+            !explicit_none
+        );
+        assert_eq!(text(&p), "Editable text");
+        compile_import(&p);
+    }
 }

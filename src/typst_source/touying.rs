@@ -102,8 +102,11 @@ impl Writer {
         for (index, slide) in presentation.slides.iter().enumerate() {
             let animated = slide.animation.as_ref().filter(|a| a.steps.len() > 1);
             let repeat = animated.map_or(1, |a| a.steps.len());
+            // Visibility is already selected with self.subslide below. Defer
+            // the fixed layout so Touying need not recursively parse all the
+            // containers in deeply nested PowerPoint groups for overlay marks.
             source.push_str(&format!(
-                "// Slide {}\n#pptx-slide(layout: layout-{}, repeat: {repeat}, self => [\n",
+                "// Slide {}\n#pptx-slide(layout: layout-{}, repeat: {repeat}, self => context [\n",
                 index + 1,
                 assignments[index]
             ));

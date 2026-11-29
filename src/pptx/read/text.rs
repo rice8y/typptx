@@ -31,11 +31,19 @@ pub(super) fn block<'a>(
 ) -> Result<TextBlock> {
     let shape = *layers.last().unwrap();
     let body = child(shape, "txBody").unwrap();
+    let default_role = if layers
+        .iter()
+        .any(|n| super::inheritance::placeholder(*n).is_some())
+    {
+        "obj"
+    } else {
+        "other"
+    };
     let role = layers
         .iter()
         .rev()
         .find_map(|n| descendant(*n, "ph").and_then(|n| n.attribute("type")))
-        .unwrap_or("body");
+        .unwrap_or(default_role);
     let mut styles = Vec::new();
     for root in roots {
         if root.tag_name().name() == "txStyles" {
@@ -282,7 +290,12 @@ fn inline(
             if let Some(p) = properties {
                 apply_style(ctx, &mut style, p);
             }
-            let text = children(node, "t").filter_map(|t| t.text()).collect();
+            let text =
+                if node.tag_name().name() == "fld" && node.attribute("type") == Some("slidenum") {
+                    ctx.slide_number.to_string()
+                } else {
+                    children(node, "t").filter_map(|t| t.text()).collect()
+                };
             let mut r = run(text, style);
             r.hyperlink = properties
                 .and_then(|p| child(p, "hlinkClick"))
@@ -371,6 +384,7 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
         }
         style.pitch_family = number(font, "pitchFamily", 0.) as u8;
     }
+    ctx.check_gradient(p);
     if let Some(brush) = ctx.theme.brush(p, None) {
         if let Brush::Solid { color } = brush {
             style.color = color;
@@ -384,6 +398,7 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
         style.fill = None;
     }
     if let Some(line) = child(p, "ln") {
+        ctx.check_gradient(line);
         style.outline = ctx.theme.stroke(line, None);
     }
     if let Some(rtl) = child(p, "rtl") {

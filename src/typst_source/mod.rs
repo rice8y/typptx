@@ -1,5 +1,6 @@
 //! Emit editable Typst source, a presentation theme, and original media assets.
 mod math;
+mod picture;
 mod table;
 mod text;
 mod touying;
@@ -240,15 +241,25 @@ impl Writer {
                     .map(|e| self.element(e, [c.x, c.y]))
                     .collect::<Result<Vec<_>>>()?
                     .join("");
-                let mut body = format!(
-                    "#block(width: {}pt, height: {}pt, breakable: false)[#place(top + left)[#scale(x: {}%, y: {}%, origin: top + left, reflow: false)[#block(width: {}pt, height: {}pt, breakable: false)[\n{children}]]]]",
-                    number(b.width),
-                    number(b.height),
-                    number(100. * b.width / c.width),
-                    number(100. * b.height / c.height),
-                    number(c.width),
-                    number(c.height)
-                );
+                let mut body = if (b.width - c.width).abs() < 1e-8
+                    && (b.height - c.height).abs() < 1e-8
+                {
+                    format!(
+                        "#block(width: {}pt, height: {}pt, breakable: false)[\n{children}]",
+                        number(b.width),
+                        number(b.height)
+                    )
+                } else {
+                    format!(
+                        "#block(width: {}pt, height: {}pt, breakable: false)[#place(top + left)[#scale(x: {}%, y: {}%, origin: top + left, reflow: false)[#block(width: {}pt, height: {}pt, breakable: false)[\n{children}]]]]",
+                        number(b.width),
+                        number(b.height),
+                        number(100. * b.width / c.width),
+                        number(100. * b.height / c.height),
+                        number(c.width),
+                        number(c.height)
+                    )
+                };
                 if group.flip_x || group.flip_y {
                     body = format!(
                         "#scale(x: {}%, y: {}%, origin: center + horizon, reflow: false)[{body}]",
@@ -262,7 +273,17 @@ impl Writer {
                         number(group.rotation)
                     );
                 }
-                body
+                // Establish the object's own region before transforming it.
+                // Oversized frames otherwise acquire a page-sized pivot.
+                if group.flip_x || group.flip_y || group.rotation.abs() > 1e-8 {
+                    format!(
+                        "#box(width: {}pt, height: {}pt)[{body}]",
+                        number(b.width),
+                        number(b.height)
+                    )
+                } else {
+                    body
+                }
             }
             Element::Text(block) => self.text_block(block)?,
             Element::Shape(shape) => curve(shape),
@@ -275,11 +296,17 @@ impl Writer {
                 svg,
                 alt,
             } => {
-                let path = if let Some(svg) = svg {
-                    self.asset("svg", svg.as_bytes())?
-                } else {
-                    self.asset(extension, bytes)?
-                };
+                let (extension, bytes) = svg
+                    .as_ref()
+                    .map_or((extension.as_str(), bytes.as_slice()), |s| {
+                        ("svg", s.as_bytes())
+                    });
+                let mut path = self.asset(extension, bytes)?;
+                let rectangular_clip = clip.as_ref().and_then(|c| picture::rectangle(c));
+                if let Some(commands) = clip.as_ref().filter(|_| rectangular_clip.is_none()) {
+                    let masked = picture::masked_svg(*bounds, commands, extension, bytes)?;
+                    path = self.asset("svg", masked.as_bytes())?;
+                }
                 let image = format!(
                     "#image({}, width: {}pt, height: {}pt, fit: \"stretch\", alt: {})",
                     quote(&path),
@@ -287,28 +314,7 @@ impl Writer {
                     number(bounds.height),
                     alt.as_ref().map_or("none".into(), |v| quote(v))
                 );
-                if let Some(commands) = clip {
-                    let points: Vec<_> = commands
-                        .iter()
-                        .filter_map(|c| match c {
-                            PathCommand::Move(p) | PathCommand::Line(p) => Some(*p),
-                            _ => None,
-                        })
-                        .collect();
-                    ensure!(
-                        points.len() == 4 && commands.len() == 5,
-                        "nonrectangular image clipping is unsupported"
-                    );
-                    let l = points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
-                    let t = points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
-                    let r = points
-                        .iter()
-                        .map(|p| p[0])
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let b = points
-                        .iter()
-                        .map(|p| p[1])
-                        .fold(f64::NEG_INFINITY, f64::max);
+                if let Some([l, t, r, b]) = rectangular_clip {
                     format!(
                         "#move(dx: {}pt, dy: {}pt)[#block(width: {}pt, height: {}pt, clip: true, breakable: false)[#place(top + left, dx: {}pt, dy: {}pt)[{image}]]]",
                         number(l),
@@ -376,6 +382,19 @@ fn color(c: [u8; 4]) -> String {
 }
 fn brush(value: &Brush) -> String {
     let stops = |s: &[(f64, [u8; 4])]| {
+        let mut s = s.to_vec();
+        // DrawingML extends the end colors beyond its first/last stop.
+        // Typst requires explicit 0% and 100% endpoints.
+        if let Some(&(pos, color)) = s.first()
+            && pos > 0.
+        {
+            s.insert(0, (0., color));
+        }
+        if let Some(&(pos, color)) = s.last()
+            && pos < 1.
+        {
+            s.push((1., color));
+        }
         s.iter()
             .map(|(pos, c)| format!("({}, {}%)", color(*c), number(pos * 100.)))
             .collect::<Vec<_>>()
@@ -384,7 +403,7 @@ fn brush(value: &Brush) -> String {
     match value {
         Brush::Solid { color: c } => color(*c),
         Brush::Linear { stops: s, angle } => format!(
-            "gradient.linear({}, angle: {}deg, relative: \"self\")",
+            "gradient.linear({}, angle: {}deg, space: rgb, relative: \"self\")",
             stops(s),
             number(*angle)
         ),
@@ -396,7 +415,7 @@ fn brush(value: &Brush) -> String {
             inner_radius,
             ..
         } => format!(
-            "gradient.radial({}, center: ({}%, {}%), radius: {}%, focal-center: ({}%, {}%), focal-radius: {}%, relative: \"self\")",
+            "gradient.radial({}, center: ({}%, {}%), radius: {}%, focal-center: ({}%, {}%), focal-radius: {}%, space: rgb, relative: \"self\")",
             stops(s),
             number(center[0] * 100.),
             number(center[1] * 100.),
@@ -410,7 +429,7 @@ fn brush(value: &Brush) -> String {
             center,
             angle,
         } => format!(
-            "gradient.conic({}, center: ({}%, {}%), angle: {}deg, relative: \"self\")",
+            "gradient.conic({}, center: ({}%, {}%), angle: {}deg, space: rgb, relative: \"self\")",
             stops(s),
             number(center[0] * 100.),
             number(center[1] * 100.),

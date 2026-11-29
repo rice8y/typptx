@@ -240,9 +240,14 @@ impl Theme {
                         angle: number(lin, "ang", 0.) / 60_000.,
                     })
                 } else {
-                    let rect = child(node, "path").and_then(|n| child(n, "fillToRect"));
-                    let center =
-                        rect.map_or([0.5, 0.5], |r| [percent(r, "l", 0.5), percent(r, "t", 0.5)]);
+                    let path = child(node, "path");
+                    if path.is_some_and(|p| p.attribute("path").is_some_and(|p| p != "circle")) {
+                        return None;
+                    }
+                    let center = gradient_center(path.and_then(|n| child(n, "fillToRect")));
+                    if center.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                        return None;
+                    }
                     Some(Brush::Radial {
                         stops,
                         center,
@@ -257,7 +262,7 @@ impl Theme {
         }
     }
 
-    pub fn style_brush(&self, reference: Node<'_, '_>) -> Option<Brush> {
+    pub fn style_fill(&self, reference: Node<'_, '_>) -> Option<(String, Option<[u8; 4]>)> {
         let index = number(reference, "idx", 0.) as usize;
         if index == 0 {
             return None;
@@ -273,17 +278,71 @@ impl Theme {
             .children()
             .filter(|n| n.is_element())
             .nth(index)?;
-        self.brush(entry, color)
+        // Preserve namespace declarations inherited from the theme root when
+        // parsing this fill independently for diagnostics.
+        let namespaces = entry
+            .namespaces()
+            .map(|ns| {
+                let name = ns
+                    .name()
+                    .map_or("xmlns".into(), |prefix| format!("xmlns:{prefix}"));
+                format!(
+                    "{name}=\"{}\"",
+                    ns.uri().replace('&', "&amp;").replace('"', "&quot;")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some((
+            format!("<fill {namespaces}>{}</fill>", &self.xml[entry.range()]),
+            color,
+        ))
+    }
+
+    pub fn style_has_effects(&self, reference: Node<'_, '_>) -> bool {
+        let index = number(reference, "idx", 0.) as usize;
+        let Some(index) = index.checked_sub(1) else {
+            return false;
+        };
+        let Ok(doc) = parse(&self.xml) else {
+            return false;
+        };
+        descendant(doc.root_element(), "effectStyleLst")
+            .and_then(|list| list.children().filter(|n| n.is_element()).nth(index))
+            .is_some_and(|style| {
+                style.children().any(|n| {
+                    n.is_element()
+                        && (matches!(n.tag_name().name(), "scene3d" | "sp3d")
+                            || n.children().any(|n| n.is_element()))
+                })
+            })
     }
 
     pub fn stroke(&self, node: Node<'_, '_>, placeholder: Option<[u8; 4]>) -> Option<Stroke> {
+        self.stroke_over(node, placeholder, None)
+    }
+
+    pub fn stroke_over(
+        &self,
+        node: Node<'_, '_>,
+        placeholder: Option<[u8; 4]>,
+        base: Option<Stroke>,
+    ) -> Option<Stroke> {
         if child(node, "noFill").is_some() {
             return None;
         }
-        let paint = self.brush(node, placeholder).unwrap_or(Brush::Solid {
-            color: placeholder.unwrap_or([0, 0, 0, 255]),
-        });
-        let width = (number(node, "w", 12700.) / 12700.).max(0.);
+        let paint = self
+            .brush(node, placeholder)
+            .or_else(|| base.as_ref().map(|s| s.paint.clone()))
+            .unwrap_or(Brush::Solid {
+                color: placeholder.unwrap_or([0, 0, 0, 255]),
+            });
+        let width = (number(
+            node,
+            "w",
+            base.as_ref().map_or(12700., |s| s.width * 12700.),
+        ) / 12700.)
+            .max(0.);
         let dash = child(node, "prstDash")
             .map(|n| match n.attribute("val").unwrap_or("solid") {
                 "dot" | "sysDot" => vec![width, width * 3.],
@@ -303,21 +362,38 @@ impl Theme {
                         .collect()
                 })
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                base.as_ref()
+                    .map(|s| {
+                        s.dash
+                            .iter()
+                            .map(|v| v * width / s.width.max(1e-8))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
         Some(Stroke {
             paint,
             width,
-            cap: node.attribute("cap").unwrap_or("flat").into(),
+            cap: node
+                .attribute("cap")
+                .unwrap_or_else(|| base.as_ref().map_or("flat", |s| s.cap.as_str()))
+                .into(),
             join: if child(node, "round").is_some() {
                 "round"
             } else if child(node, "bevel").is_some() {
                 "bevel"
-            } else {
+            } else if child(node, "miter").is_some() {
                 "miter"
+            } else {
+                base.as_ref().map_or("miter", |s| s.join.as_str())
             }
             .into(),
             dash,
-            miter_limit: child(node, "miter").map_or(4., |m| percent(m, "lim", 4.)),
+            miter_limit: child(node, "miter").map_or_else(
+                || base.as_ref().map_or(4., |s| s.miter_limit),
+                |m| percent(m, "lim", 4.),
+            ),
         })
     }
 
@@ -329,6 +405,18 @@ impl Theme {
             .filter(|n| n.is_element())
             .nth(index)?;
         self.stroke(entry, self.color(reference, None))
+    }
+
+    pub fn style_line_ends(&self, reference: Node<'_, '_>) -> super::line_ends::Ends {
+        let mut ends = super::line_ends::Ends::default();
+        if let Some(index) = (number(reference, "idx", 0.) as usize).checked_sub(1)
+            && let Ok(doc) = parse(&self.xml)
+            && let Some(styles) = descendant(doc.root_element(), "lnStyleLst")
+            && let Some(line) = styles.children().filter(|n| n.is_element()).nth(index)
+        {
+            ends.overlay(line);
+        }
+        ends
     }
 }
 
@@ -418,4 +506,14 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> [u8; 4] {
         byte((rgb[2] + m) * 255.),
         255,
     ]
+}
+
+/// fillToRect stores four offsets, not a point. The focus is its midpoint.
+pub(super) fn gradient_center(rect: Option<Node<'_, '_>>) -> [f64; 2] {
+    rect.map_or([0.5, 0.5], |r| {
+        [
+            (1. + percent(r, "l", 0.) - percent(r, "r", 0.)) / 2.,
+            (1. + percent(r, "t", 0.) - percent(r, "b", 0.)) / 2.,
+        ]
+    })
 }

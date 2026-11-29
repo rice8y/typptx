@@ -1,0 +1,540 @@
+<presets xmlns:ns0="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <blockArc>
+    <ns0:avLst>
+      <ns0:gd name="adj1" fmla="val 10800000" />
+      <ns0:gd name="adj2" fmla="val 0" />
+      <ns0:gd name="adj3" fmla="val 25000" />
+    </ns0:avLst>
+    <ns0:gdLst>
+      <ns0:gd name="stAng" fmla="pin 0 adj1 21599999" />
+      <ns0:gd name="istAng" fmla="pin 0 adj2 21599999" />
+      <ns0:gd name="a3" fmla="pin 0 adj3 50000" />
+      <ns0:gd name="sw11" fmla="+- istAng 0 stAng" />
+      <ns0:gd name="sw12" fmla="+- sw11 21600000 0" />
+      <ns0:gd name="swAng" fmla="?: sw11 sw11 sw12" />
+      <ns0:gd name="iswAng" fmla="+- 0 0 swAng" />
+      <ns0:gd name="wt1" fmla="sin wd2 stAng" />
+      <ns0:gd name="ht1" fmla="cos hd2 stAng" />
+      <ns0:gd name="wt3" fmla="sin wd2 istAng" />
+      <ns0:gd name="ht3" fmla="cos hd2 istAng" />
+      <ns0:gd name="dx1" fmla="cat2 wd2 ht1 wt1" />
+      <ns0:gd name="dy1" fmla="sat2 hd2 ht1 wt1" />
+      <ns0:gd name="dx3" fmla="cat2 wd2 ht3 wt3" />
+      <ns0:gd name="dy3" fmla="sat2 hd2 ht3 wt3" />
+      <ns0:gd name="x1" fmla="+- hc dx1 0" />
+      <ns0:gd name="y1" fmla="+- vc dy1 0" />
+      <ns0:gd name="x3" fmla="+- hc dx3 0" />
+      <ns0:gd name="y3" fmla="+- vc dy3 0" />
+      <ns0:gd name="dr" fmla="*/ ss a3 100000" />
+      <ns0:gd name="iwd2" fmla="+- wd2 0 dr" />
+      <ns0:gd name="ihd2" fmla="+- hd2 0 dr" />
+      <ns0:gd name="wt2" fmla="sin iwd2 istAng" />
+      <ns0:gd name="ht2" fmla="cos ihd2 istAng" />
+      <ns0:gd name="wt4" fmla="sin iwd2 stAng" />
+      <ns0:gd name="ht4" fmla="cos ihd2 stAng" />
+      <ns0:gd name="dx2" fmla="cat2 iwd2 ht2 wt2" />
+      <ns0:gd name="dy2" fmla="sat2 ihd2 ht2 wt2" />
+      <ns0:gd name="dx4" fmla="cat2 iwd2 ht4 wt4" />
+      <ns0:gd name="dy4" fmla="sat2 ihd2 ht4 wt4" />
+      <ns0:gd name="x2" fmla="+- hc dx2 0" />
+      <ns0:gd name="y2" fmla="+- vc dy2 0" />
+      <ns0:gd name="x4" fmla="+- hc dx4 0" />
+      <ns0:gd name="y4" fmla="+- vc dy4 0" />
+      <ns0:gd name="sw0" fmla="+- 21600000 0 stAng" />
+      <ns0:gd name="da1" fmla="+- swAng 0 sw0" />
+      <ns0:gd name="g1" fmla="max x1 x2" />
+      <ns0:gd name="g2" fmla="max x3 x4" />
+      <ns0:gd name="g3" fmla="max g1 g2" />
+      <ns0:gd name="ir" fmla="?: da1 r g3" />
+      <ns0:gd name="sw1" fmla="+- cd4 0 stAng" />
+      <ns0:gd name="sw2" fmla="+- 27000000 0 stAng" />
+      <ns0:gd name="sw3" fmla="?: sw1 sw1 sw2" />
+      <ns0:gd name="da2" fmla="+- swAng 0 sw3" />
+      <ns0:gd name="g5" fmla="max y1 y2" />
+      <ns0:gd name="g6" fmla="max y3 y4" />
+      <ns0:gd name="g7" fmla="max g5 g6" />
+      <ns0:gd name="ib" fmla="?: da2 b g7" />
+      <ns0:gd name="sw4" fmla="+- cd2 0 stAng" />
+      <ns0:gd name="sw5" fmla="+- 32400000 0 stAng" />
+      <ns0:gd name="sw6" fmla="?: sw4 sw4 sw5" />
+      <ns0:gd name="da3" fmla="+- swAng 0 sw6" />
+      <ns0:gd name="g9" fmla="min x1 x2" />
+      <ns0:gd name="g10" fmla="min x3 x4" />
+      <ns0:gd name="g11" fmla="min g9 g10" />
+      <ns0:gd name="il" fmla="?: da3 l g11" />
+      <ns0:gd name="sw7" fmla="+- 3cd4 0 stAng" />
+      <ns0:gd name="sw8" fmla="+- 37800000 0 stAng" />
+      <ns0:gd name="sw9" fmla="?: sw7 sw7 sw8" />
+      <ns0:gd name="da4" fmla="+- swAng 0 sw9" />
+      <ns0:gd name="g13" fmla="min y1 y2" />
+      <ns0:gd name="g14" fmla="min y3 y4" />
+      <ns0:gd name="g15" fmla="min g13 g14" />
+      <ns0:gd name="it" fmla="?: da4 t g15" />
+      <ns0:gd name="x5" fmla="+/ x1 x4 2" />
+      <ns0:gd name="y5" fmla="+/ y1 y4 2" />
+      <ns0:gd name="x6" fmla="+/ x3 x2 2" />
+      <ns0:gd name="y6" fmla="+/ y3 y2 2" />
+      <ns0:gd name="cang1" fmla="+- stAng 0 cd4" />
+      <ns0:gd name="cang2" fmla="+- istAng cd4 0" />
+      <ns0:gd name="cang3" fmla="+/ cang1 cang2 2" />
+    </ns0:gdLst>
+    <ns0:ahLst>
+      <ns0:ahPolar gdRefAng="adj1" minAng="0" maxAng="21599999">
+        <ns0:pos x="x1" y="y1" />
+      </ns0:ahPolar>
+      <ns0:ahPolar gdRefR="adj3" minR="0" maxR="50000" gdRefAng="adj2" minAng="0" maxAng="21599999">
+        <ns0:pos x="x2" y="y2" />
+      </ns0:ahPolar>
+    </ns0:ahLst>
+    <ns0:cxnLst>
+      <ns0:cxn ang="cang1">
+        <ns0:pos x="x5" y="y5" />
+      </ns0:cxn>
+      <ns0:cxn ang="cang2">
+        <ns0:pos x="x6" y="y6" />
+      </ns0:cxn>
+      <ns0:cxn ang="cang3">
+        <ns0:pos x="hc" y="vc" />
+      </ns0:cxn>
+    </ns0:cxnLst>
+    <ns0:rect l="il" t="it" r="ir" b="ib" />
+    <ns0:pathLst>
+      <ns0:path>
+        <ns0:moveTo>
+          <ns0:pt x="x1" y="y1" />
+        </ns0:moveTo>
+        <ns0:arcTo wR="wd2" hR="hd2" stAng="stAng" swAng="swAng" />
+        <ns0:lnTo>
+          <ns0:pt x="x2" y="y2" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="iwd2" hR="ihd2" stAng="istAng" swAng="iswAng" />
+        <ns0:close />
+      </ns0:path>
+    </ns0:pathLst>
+  </blockArc>
+  <flowChartAlternateProcess>
+    <ns0:gdLst>
+      <ns0:gd name="x2" fmla="+- r 0 ssd6" />
+      <ns0:gd name="y2" fmla="+- b 0 ssd6" />
+      <ns0:gd name="il" fmla="*/ ssd6 29289 100000" />
+      <ns0:gd name="ir" fmla="+- r 0 il" />
+      <ns0:gd name="ib" fmla="+- b 0 il" />
+    </ns0:gdLst>
+    <ns0:cxnLst>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="hc" y="t" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd2">
+        <ns0:pos x="l" y="vc" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="hc" y="b" />
+      </ns0:cxn>
+      <ns0:cxn ang="0">
+        <ns0:pos x="r" y="vc" />
+      </ns0:cxn>
+    </ns0:cxnLst>
+    <ns0:rect l="il" t="il" r="ir" b="ib" />
+    <ns0:pathLst>
+      <ns0:path>
+        <ns0:moveTo>
+          <ns0:pt x="l" y="ssd6" />
+        </ns0:moveTo>
+        <ns0:arcTo wR="ssd6" hR="ssd6" stAng="cd2" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="x2" y="t" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="ssd6" hR="ssd6" stAng="3cd4" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="r" y="y2" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="ssd6" hR="ssd6" stAng="0" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="ssd6" y="b" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="ssd6" hR="ssd6" stAng="cd4" swAng="cd4" />
+        <ns0:close />
+      </ns0:path>
+    </ns0:pathLst>
+  </flowChartAlternateProcess>
+  <flowChartDelay>
+    <ns0:gdLst>
+      <ns0:gd name="idx" fmla="cos wd2 2700000" />
+      <ns0:gd name="idy" fmla="sin hd2 2700000" />
+      <ns0:gd name="ir" fmla="+- hc idx 0" />
+      <ns0:gd name="it" fmla="+- vc 0 idy" />
+      <ns0:gd name="ib" fmla="+- vc idy 0" />
+    </ns0:gdLst>
+    <ns0:cxnLst>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="hc" y="t" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd2">
+        <ns0:pos x="l" y="vc" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="hc" y="b" />
+      </ns0:cxn>
+      <ns0:cxn ang="0">
+        <ns0:pos x="r" y="vc" />
+      </ns0:cxn>
+    </ns0:cxnLst>
+    <ns0:rect l="l" t="it" r="ir" b="ib" />
+    <ns0:pathLst>
+      <ns0:path>
+        <ns0:moveTo>
+          <ns0:pt x="l" y="t" />
+        </ns0:moveTo>
+        <ns0:lnTo>
+          <ns0:pt x="hc" y="t" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="wd2" hR="hd2" stAng="3cd4" swAng="cd2" />
+        <ns0:lnTo>
+          <ns0:pt x="l" y="b" />
+        </ns0:lnTo>
+        <ns0:close />
+      </ns0:path>
+    </ns0:pathLst>
+  </flowChartDelay>
+  <leftBrace>
+    <ns0:avLst>
+      <ns0:gd name="adj1" fmla="val 8333" />
+      <ns0:gd name="adj2" fmla="val 50000" />
+    </ns0:avLst>
+    <ns0:gdLst>
+      <ns0:gd name="a2" fmla="pin 0 adj2 100000" />
+      <ns0:gd name="q1" fmla="+- 100000 0 a2" />
+      <ns0:gd name="q2" fmla="min q1 a2" />
+      <ns0:gd name="q3" fmla="*/ q2 1 2" />
+      <ns0:gd name="maxAdj1" fmla="*/ q3 h ss" />
+      <ns0:gd name="a1" fmla="pin 0 adj1 maxAdj1" />
+      <ns0:gd name="y1" fmla="*/ ss a1 100000" />
+      <ns0:gd name="y3" fmla="*/ h a2 100000" />
+      <ns0:gd name="y4" fmla="+- y3 y1 0" />
+      <ns0:gd name="dx1" fmla="cos wd2 2700000" />
+      <ns0:gd name="dy1" fmla="sin y1 2700000" />
+      <ns0:gd name="il" fmla="+- r 0 dx1" />
+      <ns0:gd name="it" fmla="+- y1 0 dy1" />
+      <ns0:gd name="ib" fmla="+- b dy1 y1" />
+    </ns0:gdLst>
+    <ns0:ahLst>
+      <ns0:ahXY gdRefY="adj1" minY="0" maxY="maxAdj1">
+        <ns0:pos x="hc" y="y1" />
+      </ns0:ahXY>
+      <ns0:ahXY gdRefY="adj2" minY="0" maxY="100000">
+        <ns0:pos x="l" y="y3" />
+      </ns0:ahXY>
+    </ns0:ahLst>
+    <ns0:cxnLst>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="r" y="t" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd2">
+        <ns0:pos x="l" y="y3" />
+      </ns0:cxn>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="r" y="b" />
+      </ns0:cxn>
+    </ns0:cxnLst>
+    <ns0:rect l="il" t="it" r="r" b="ib" />
+    <ns0:pathLst>
+      <ns0:path stroke="false" extrusionOk="false">
+        <ns0:moveTo>
+          <ns0:pt x="r" y="b" />
+        </ns0:moveTo>
+        <ns0:arcTo wR="wd2" hR="y1" stAng="cd4" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="hc" y="y4" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="wd2" hR="y1" stAng="0" swAng="-5400000" />
+        <ns0:arcTo wR="wd2" hR="y1" stAng="cd4" swAng="-5400000" />
+        <ns0:lnTo>
+          <ns0:pt x="hc" y="y1" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="wd2" hR="y1" stAng="cd2" swAng="cd4" />
+        <ns0:close />
+      </ns0:path>
+      <ns0:path fill="none">
+        <ns0:moveTo>
+          <ns0:pt x="r" y="b" />
+        </ns0:moveTo>
+        <ns0:arcTo wR="wd2" hR="y1" stAng="cd4" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="hc" y="y4" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="wd2" hR="y1" stAng="0" swAng="-5400000" />
+        <ns0:arcTo wR="wd2" hR="y1" stAng="cd4" swAng="-5400000" />
+        <ns0:lnTo>
+          <ns0:pt x="hc" y="y1" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="wd2" hR="y1" stAng="cd2" swAng="cd4" />
+      </ns0:path>
+    </ns0:pathLst>
+  </leftBrace>
+  <round2SameRect>
+    <ns0:avLst>
+      <ns0:gd name="adj1" fmla="val 16667" />
+      <ns0:gd name="adj2" fmla="val 0" />
+    </ns0:avLst>
+    <ns0:gdLst>
+      <ns0:gd name="a1" fmla="pin 0 adj1 50000" />
+      <ns0:gd name="a2" fmla="pin 0 adj2 50000" />
+      <ns0:gd name="tx1" fmla="*/ ss a1 100000" />
+      <ns0:gd name="tx2" fmla="+- r 0 tx1" />
+      <ns0:gd name="bx1" fmla="*/ ss a2 100000" />
+      <ns0:gd name="bx2" fmla="+- r 0 bx1" />
+      <ns0:gd name="by1" fmla="+- b 0 bx1" />
+      <ns0:gd name="d" fmla="+- tx1 0 bx1" />
+      <ns0:gd name="tdx" fmla="*/ tx1 29289 100000" />
+      <ns0:gd name="bdx" fmla="*/ bx1 29289 100000" />
+      <ns0:gd name="il" fmla="?: d tdx bdx" />
+      <ns0:gd name="ir" fmla="+- r 0 il" />
+      <ns0:gd name="ib" fmla="+- b 0 bdx" />
+    </ns0:gdLst>
+    <ns0:ahLst>
+      <ns0:ahXY gdRefX="adj1" minX="0" maxX="50000">
+        <ns0:pos x="tx2" y="t" />
+      </ns0:ahXY>
+      <ns0:ahXY gdRefX="adj2" minX="0" maxX="50000">
+        <ns0:pos x="bx1" y="b" />
+      </ns0:ahXY>
+    </ns0:ahLst>
+    <ns0:cxnLst>
+      <ns0:cxn ang="0">
+        <ns0:pos x="r" y="vc" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="hc" y="b" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd2">
+        <ns0:pos x="l" y="vc" />
+      </ns0:cxn>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="hc" y="t" />
+      </ns0:cxn>
+    </ns0:cxnLst>
+    <ns0:rect l="il" t="tdx" r="ir" b="ib" />
+    <ns0:pathLst>
+      <ns0:path>
+        <ns0:moveTo>
+          <ns0:pt x="tx1" y="t" />
+        </ns0:moveTo>
+        <ns0:lnTo>
+          <ns0:pt x="tx2" y="t" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="tx1" hR="tx1" stAng="3cd4" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="r" y="by1" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="bx1" hR="bx1" stAng="0" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="bx1" y="b" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="bx1" hR="bx1" stAng="cd4" swAng="cd4" />
+        <ns0:lnTo>
+          <ns0:pt x="l" y="tx1" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="tx1" hR="tx1" stAng="cd2" swAng="cd4" />
+        <ns0:close />
+      </ns0:path>
+    </ns0:pathLst>
+  </round2SameRect>
+  <wedgeEllipseCallout>
+    <ns0:avLst>
+      <ns0:gd name="adj1" fmla="val -20833" />
+      <ns0:gd name="adj2" fmla="val 62500" />
+    </ns0:avLst>
+    <ns0:gdLst>
+      <ns0:gd name="dxPos" fmla="*/ w adj1 100000" />
+      <ns0:gd name="dyPos" fmla="*/ h adj2 100000" />
+      <ns0:gd name="xPos" fmla="+- hc dxPos 0" />
+      <ns0:gd name="yPos" fmla="+- vc dyPos 0" />
+      <ns0:gd name="sdx" fmla="*/ dxPos h 1" />
+      <ns0:gd name="sdy" fmla="*/ dyPos w 1" />
+      <ns0:gd name="pang" fmla="at2 sdx sdy" />
+      <ns0:gd name="stAng" fmla="+- pang 660000 0" />
+      <ns0:gd name="enAng" fmla="+- pang 0 660000" />
+      <ns0:gd name="dx1" fmla="cos wd2 stAng" />
+      <ns0:gd name="dy1" fmla="sin hd2 stAng" />
+      <ns0:gd name="x1" fmla="+- hc dx1 0" />
+      <ns0:gd name="y1" fmla="+- vc dy1 0" />
+      <ns0:gd name="dx2" fmla="cos wd2 enAng" />
+      <ns0:gd name="dy2" fmla="sin hd2 enAng" />
+      <ns0:gd name="x2" fmla="+- hc dx2 0" />
+      <ns0:gd name="y2" fmla="+- vc dy2 0" />
+      <ns0:gd name="stAng1" fmla="at2 dx1 dy1" />
+      <ns0:gd name="enAng1" fmla="at2 dx2 dy2" />
+      <ns0:gd name="swAng1" fmla="+- enAng1 0 stAng1" />
+      <ns0:gd name="swAng2" fmla="+- swAng1 21600000 0" />
+      <ns0:gd name="swAng" fmla="?: swAng1 swAng1 swAng2" />
+      <ns0:gd name="idx" fmla="cos wd2 2700000" />
+      <ns0:gd name="idy" fmla="sin hd2 2700000" />
+      <ns0:gd name="il" fmla="+- hc 0 idx" />
+      <ns0:gd name="ir" fmla="+- hc idx 0" />
+      <ns0:gd name="it" fmla="+- vc 0 idy" />
+      <ns0:gd name="ib" fmla="+- vc idy 0" />
+    </ns0:gdLst>
+    <ns0:ahLst>
+      <ns0:ahXY gdRefX="adj1" minX="-2147483647" maxX="2147483647" gdRefY="adj2" minY="-2147483647" maxY="2147483647">
+        <ns0:pos x="xPos" y="yPos" />
+      </ns0:ahXY>
+    </ns0:ahLst>
+    <ns0:cxnLst>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="hc" y="t" />
+      </ns0:cxn>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="il" y="it" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="il" y="ib" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="hc" y="b" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="ir" y="ib" />
+      </ns0:cxn>
+      <ns0:cxn ang="0">
+        <ns0:pos x="r" y="vc" />
+      </ns0:cxn>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="ir" y="it" />
+      </ns0:cxn>
+      <ns0:cxn ang="pang">
+        <ns0:pos x="xPos" y="yPos" />
+      </ns0:cxn>
+    </ns0:cxnLst>
+    <ns0:rect l="il" t="it" r="ir" b="ib" />
+    <ns0:pathLst>
+      <ns0:path>
+        <ns0:moveTo>
+          <ns0:pt x="xPos" y="yPos" />
+        </ns0:moveTo>
+        <ns0:lnTo>
+          <ns0:pt x="x1" y="y1" />
+        </ns0:lnTo>
+        <ns0:arcTo wR="wd2" hR="hd2" stAng="stAng1" swAng="swAng" />
+        <ns0:close />
+      </ns0:path>
+    </ns0:pathLst>
+  </wedgeEllipseCallout>
+  <wedgeRectCallout>
+    <ns0:avLst>
+      <ns0:gd name="adj1" fmla="val -20833" />
+      <ns0:gd name="adj2" fmla="val 62500" />
+    </ns0:avLst>
+    <ns0:gdLst>
+      <ns0:gd name="dxPos" fmla="*/ w adj1 100000" />
+      <ns0:gd name="dyPos" fmla="*/ h adj2 100000" />
+      <ns0:gd name="xPos" fmla="+- hc dxPos 0" />
+      <ns0:gd name="yPos" fmla="+- vc dyPos 0" />
+      <ns0:gd name="dx" fmla="+- xPos 0 hc" />
+      <ns0:gd name="dy" fmla="+- yPos 0 vc" />
+      <ns0:gd name="dq" fmla="*/ dxPos h w" />
+      <ns0:gd name="ady" fmla="abs dyPos" />
+      <ns0:gd name="adq" fmla="abs dq" />
+      <ns0:gd name="dz" fmla="+- ady 0 adq" />
+      <ns0:gd name="xg1" fmla="?: dxPos 7 2" />
+      <ns0:gd name="xg2" fmla="?: dxPos 10 5" />
+      <ns0:gd name="x1" fmla="*/ w xg1 12" />
+      <ns0:gd name="x2" fmla="*/ w xg2 12" />
+      <ns0:gd name="yg1" fmla="?: dyPos 7 2" />
+      <ns0:gd name="yg2" fmla="?: dyPos 10 5" />
+      <ns0:gd name="y1" fmla="*/ h yg1 12" />
+      <ns0:gd name="y2" fmla="*/ h yg2 12" />
+      <ns0:gd name="t1" fmla="?: dxPos l xPos" />
+      <ns0:gd name="xl" fmla="?: dz l t1" />
+      <ns0:gd name="t2" fmla="?: dyPos x1 xPos" />
+      <ns0:gd name="xt" fmla="?: dz t2 x1" />
+      <ns0:gd name="t3" fmla="?: dxPos xPos r" />
+      <ns0:gd name="xr" fmla="?: dz r t3" />
+      <ns0:gd name="t4" fmla="?: dyPos xPos x1" />
+      <ns0:gd name="xb" fmla="?: dz t4 x1" />
+      <ns0:gd name="t5" fmla="?: dxPos y1 yPos" />
+      <ns0:gd name="yl" fmla="?: dz y1 t5" />
+      <ns0:gd name="t6" fmla="?: dyPos t yPos" />
+      <ns0:gd name="yt" fmla="?: dz t6 t" />
+      <ns0:gd name="t7" fmla="?: dxPos yPos y1" />
+      <ns0:gd name="yr" fmla="?: dz y1 t7" />
+      <ns0:gd name="t8" fmla="?: dyPos yPos b" />
+      <ns0:gd name="yb" fmla="?: dz t8 b" />
+    </ns0:gdLst>
+    <ns0:ahLst>
+      <ns0:ahXY gdRefX="adj1" minX="-2147483647" maxX="2147483647" gdRefY="adj2" minY="-2147483647" maxY="2147483647">
+        <ns0:pos x="xPos" y="yPos" />
+      </ns0:ahXY>
+    </ns0:ahLst>
+    <ns0:cxnLst>
+      <ns0:cxn ang="3cd4">
+        <ns0:pos x="hc" y="t" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd2">
+        <ns0:pos x="l" y="vc" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="hc" y="b" />
+      </ns0:cxn>
+      <ns0:cxn ang="0">
+        <ns0:pos x="r" y="vc" />
+      </ns0:cxn>
+      <ns0:cxn ang="cd4">
+        <ns0:pos x="xPos" y="yPos" />
+      </ns0:cxn>
+    </ns0:cxnLst>
+    <ns0:rect l="l" t="t" r="r" b="b" />
+    <ns0:pathLst>
+      <ns0:path>
+        <ns0:moveTo>
+          <ns0:pt x="l" y="t" />
+        </ns0:moveTo>
+        <ns0:lnTo>
+          <ns0:pt x="x1" y="t" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="xt" y="yt" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="x2" y="t" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="r" y="t" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="r" y="y1" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="xr" y="yr" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="r" y="y2" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="r" y="b" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="x2" y="b" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="xb" y="yb" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="x1" y="b" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="l" y="b" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="l" y="y2" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="xl" y="yl" />
+        </ns0:lnTo>
+        <ns0:lnTo>
+          <ns0:pt x="l" y="y1" />
+        </ns0:lnTo>
+        <ns0:close />
+      </ns0:path>
+    </ns0:pathLst>
+  </wedgeRectCallout>
+</presets>
