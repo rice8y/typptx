@@ -53,7 +53,12 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(bundle.read("LICENSE"), (release.ROOT / "LICENSE").read_bytes())
                     self.assertIn("assets/logo.svg", bundle.namelist())
                     self.assertIn("licenses/HarfBuzz-COPYING", bundle.namelist())
-                    self.assertEqual(len(bundle.namelist()), 6)
+                    for name in ("LICENSE", "NOTICE"):
+                        self.assertEqual(
+                            bundle.read(f"licenses/Apache-POI-{name}"),
+                            (release.ROOT / "assets/ooxml" / name).read_bytes(),
+                        )
+                    self.assertEqual(len(bundle.namelist()), 8)
 
     def test_missing_binary_does_not_create_archive(self):
         with self.assertRaisesRegex(ValueError, "missing or empty"):
