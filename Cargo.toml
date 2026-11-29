@@ -7,7 +7,7 @@ description = "Convert between Typst documents and structurally editable PowerPo
 license = "MIT"
 repository = "https://github.com/rice8y/typptx"
 readme = "README.md"
-include = ["/src/**", "/build.rs", "/vendor/**", "/tests/**", "/tools/**", "/assets/**", "/README.md", "/LICENSE", "/Cargo.lock", "!**/__pycache__/**", "!**/*.py[co]"]
+include = ["/src/**", "/build.rs", "/vendor/**", "/tests/**", "/assets/**", "/README.md", "/LICENSE", "/Cargo.lock", "!**/__pycache__/**", "!**/*.py[co]"]
 
 [dependencies]
 anyhow = "1"
