@@ -64,7 +64,21 @@ pub(super) fn expression(m: &M) -> String {
                 format!("{name}({})", expression(body))
             }
         }
-        M::Delimiter { open, close, body } => {
+        M::Delimiter {
+            open,
+            close,
+            body,
+            min_size,
+        } => {
+            if let Some(size) = min_size {
+                return format!(
+                    "lr(size: #({}em), {} {} {})",
+                    number(size.ascent + size.descent),
+                    delimiter(open),
+                    expression(body),
+                    delimiter(close)
+                );
+            }
             if open == "("
                 && close == ")"
                 && let M::Fraction {
@@ -78,6 +92,22 @@ pub(super) fn expression(m: &M) -> String {
                     "binom({}, {})",
                     expression(numerator),
                     expression(denominator)
+                );
+            }
+            if let M::Matrix { .. } = body.as_ref() {
+                // mat() applies Typst's matrix-specific fence sizing rule;
+                // wrapping a delimiter-free matrix in ordinary lr() loses it.
+                let pair = [open, close].map(|s| {
+                    if s.is_empty() {
+                        "none".into()
+                    } else {
+                        quote(s)
+                    }
+                });
+                return expression(body).replacen(
+                    "delim: #none",
+                    &format!("delim: #({}, {})", pair[0], pair[1]),
+                    1,
                 );
             }
             format!(

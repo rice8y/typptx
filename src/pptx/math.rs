@@ -81,6 +81,101 @@ fn control(run: &Run) -> Box<m::ControlProperties> {
         )),
     })
 }
+
+fn fence_struts(size: MathSize, run: &Run) -> Vec<Node> {
+    use crate::math::layout::{STRUT_ASCENT, STRUT_DESCENT};
+    // PowerPoint's DrawingML math forbids matrix rSp/rSpRule and has no
+    // delimiter height property (MS-ODRAWXML 2.2.5). Preserve a minimum extent
+    // with native phantoms; the matrix itself remains freely editable.
+    let mut out: Vec<_> = [
+        (size.ascent, STRUT_ASCENT, true),
+        (size.descent, STRUT_DESCENT, false),
+    ]
+    .into_iter()
+    .map(|(extent, glyph_extent, ascent)| {
+        // A sizing run needs only a font and size. In particular, paragraph
+        // baseline/script formatting must not alter its mathematical metrics.
+        let nodes = vec![Node::Run(Box::new(m::Run {
+            math_run_properties: Some(Box::new(m::RunProperties {
+                literal: Some(m::Literal {
+                    val: Some(enumeration("1")),
+                }),
+                run_properties_choice: Some(m::RunPropertiesChoice::NormalText(m::NormalText {
+                    val: Some(enumeration("1")),
+                })),
+                ..Default::default()
+            })),
+            run_choice: vec![
+                m::RunChoice::DrawingRunProperties(Box::new(fence_run_properties(
+                    run.style.size * extent / glyph_extent,
+                ))),
+                m::RunChoice::MText(m::Text {
+                    xml_content: Some("(".into()),
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }))];
+        Node::Phantom(Box::new(m::Phantom {
+            phantom_properties: Some(Box::new(m::PhantomProperties {
+                show_phantom: Some(m::ShowPhantom {
+                    val: Some(enumeration("0")),
+                }),
+                zero_width: Some(m::ZeroWidth {
+                    val: Some(enumeration("1")),
+                }),
+                zero_ascent: (!ascent).then(|| m::ZeroAscent {
+                    val: Some(enumeration("1")),
+                }),
+                zero_descent: ascent.then(|| m::ZeroDescent {
+                    val: Some(enumeration("1")),
+                }),
+                control_properties: Some(fence_control(run)),
+                ..Default::default()
+            })),
+            base: base(nodes),
+        }))
+    })
+    .collect();
+    // Office uses the trailing math run to establish the surrounding font
+    // context. Restore it after the larger metric runs, without adding width.
+    out.push(Node::Run(Box::new(m::Run {
+        math_run_properties: Some(Box::new(m::RunProperties {
+            run_properties_choice: Some(m::RunPropertiesChoice::NormalText(m::NormalText {
+                val: Some(enumeration("1")),
+            })),
+            ..Default::default()
+        })),
+        run_choice: vec![
+            m::RunChoice::DrawingRunProperties(Box::new(fence_run_properties(run.style.size))),
+            m::RunChoice::MText(m::Text {
+                xml_content: Some("\u{200b}".into()),
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    })));
+    out
+}
+
+fn fence_run_properties(size: f64) -> a::RunProperties {
+    a::RunProperties {
+        font_size: Some(centipt(size) as i32),
+        latin_font: Some(a::LatinFont {
+            typeface: Some("Cambria Math".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn fence_control(run: &Run) -> Box<m::ControlProperties> {
+    Box::new(m::ControlProperties {
+        control_properties_choice: Some(m::ControlPropertiesChoice::DrawingRunProperties(
+            Box::new(fence_run_properties(run.style.size)),
+        )),
+    })
+}
 fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> Vec<Node> {
     use MathExpr as M;
     let child = |m: &M| expression(m, run, style, false);
@@ -325,13 +420,30 @@ fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> 
             degree: degree(index.as_ref().map(|i| child(i)).unwrap_or_default()),
             base: base(child(body)),
         })),
-        M::Delimiter { open, close, body } => Node::Delimiter(Box::new(m::Delimiter {
+        M::Delimiter {
+            open,
+            close,
+            body,
+            min_size,
+        } => Node::Delimiter(Box::new(m::Delimiter {
             delimiter_properties: Some(Box::new(m::DelimiterProperties {
                 begin_char: Some(m::BeginChar { val: open.clone() }),
                 end_char: Some(m::EndChar { val: close.clone() }),
+                control_properties: min_size.map(|_| fence_control(run)),
                 ..Default::default()
             })),
-            base: vec![*base(child(body))],
+            base: vec![*base({
+                let mut nodes = child(body);
+                if let Some(height) = min_size.filter(|s| {
+                    s.ascent.is_finite()
+                        && s.descent.is_finite()
+                        && s.ascent > 0.0
+                        && s.descent > 0.0
+                }) {
+                    nodes.extend(fence_struts(height, run));
+                }
+                nodes
+            })],
         })),
         M::DelimitedParts {
             open,

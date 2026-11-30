@@ -149,7 +149,14 @@ fn hidden_math_preserves_native_dimensions_inside_fractions_and_matrices() {
     let doc = roxmltree::Document::parse(&xml).unwrap();
     let hidden: Vec<_> = doc
         .descendants()
-        .filter(|n| n.has_tag_name((MATH, "phant")))
+        .filter(|n| {
+            n.has_tag_name((MATH, "phant"))
+                && !n
+                    .children()
+                    .filter(|p| p.has_tag_name((MATH, "phantPr")))
+                    .flat_map(|p| p.children())
+                    .any(|p| p.has_tag_name((MATH, "zeroWid")))
+        })
         .collect();
     assert_eq!(hidden.len(), 3);
     for node in &hidden {
@@ -520,9 +527,13 @@ fn tall_augmented_matrix_segments_share_row_height_without_adding_column_width()
                         && n.attribute((MATH, "val")) == Some("1"))
             );
             assert!(
-                !phantom.descendants().any(
-                    |n| n.has_tag_name((MATH, "zeroAsc")) || n.has_tag_name((MATH, "zeroDesc"))
-                )
+                !phantom
+                    .children()
+                    .filter(|p| p.has_tag_name((MATH, "phantPr")))
+                    .flat_map(|p| p.children())
+                    .any(
+                        |n| n.has_tag_name((MATH, "zeroAsc")) || n.has_tag_name((MATH, "zeroDesc"))
+                    )
             );
             hidden.push(contents(phantom));
         }

@@ -1,4 +1,5 @@
 //! Translate evaluated Typst math content to a typed Office Math tree.
+pub(crate) mod layout;
 pub(crate) mod svg;
 
 use crate::ir::{MathExpr as M, MathStyle};
@@ -18,17 +19,30 @@ fn field(c: &Content, name: &str) -> Option<Content> {
         _ => None,
     }
 }
-fn required(c: &Content, name: &str, styles: StyleChain, block: bool) -> Result<M> {
+fn required(
+    layout: &layout::Layout,
+    c: &Content,
+    name: &str,
+    styles: StyleChain,
+    block: bool,
+) -> Result<M> {
     convert_inner(
+        layout,
         &field(c, name).ok_or_else(|| anyhow!("missing math field {name}"))?,
         styles,
         block,
     )
 }
-fn optional(c: &Content, name: &str, styles: StyleChain, block: bool) -> Result<Option<Box<M>>> {
+fn optional(
+    layout: &layout::Layout,
+    c: &Content,
+    name: &str,
+    styles: StyleChain,
+    block: bool,
+) -> Result<Option<Box<M>>> {
     field(c, name)
         .as_ref()
-        .map(|c| convert_inner(c, styles, block))
+        .map(|c| convert_inner(layout, c, styles, block))
         .transpose()
         .map(|v| v.map(Box::new))
 }
@@ -40,7 +54,11 @@ fn text(c: &Content) -> Option<String> {
 }
 
 pub fn convert(c: &Content) -> Result<M> {
-    convert_inner(c, StyleChain::default(), false)
+    convert_inner(&layout::Layout::default(), c, StyleChain::default(), false)
+}
+
+pub(crate) fn convert_with_layout(c: &Content, layout: &layout::Layout) -> Result<M> {
+    convert_inner(layout, c, StyleChain::default(), false)
 }
 
 pub(crate) fn inline(c: &Content) -> bool {
@@ -68,18 +86,55 @@ pub(crate) fn single_fraction(c: &Content) -> bool {
     }
 }
 
-fn convert_inner(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
-    convert_element(c, styles, block).map_err(|error| {
+fn convert_inner(
+    layout: &layout::Layout,
+    c: &Content,
+    styles: StyleChain,
+    block: bool,
+) -> Result<M> {
+    let mut result = convert_element(layout, c, styles, block).map_err(|error| {
         crate::compiler::diagnostics::at(error, crate::compiler::diagnostics::Origin::content(c))
-    })
+    })?;
+    if (c.is::<MatElem>() || c.is::<VecElem>() || c.is::<CasesElem>())
+        && let M::Delimiter {
+            open,
+            close,
+            min_size,
+            ..
+        } = &mut result
+    {
+        *min_size = layout.size(c.span(), open, close);
+    }
+    if let Some(lr) = c.to_packed::<typst::math::LrElem>()
+        && let M::Delimiter { min_size, .. } = &mut result
+    {
+        let size = lr.size.get(styles);
+        if size.rel.get() == 0.0 {
+            let font_size = styles.resolve(TextElem::size);
+            let height = size.abs.at(font_size).to_pt() / font_size.to_pt();
+            if height.is_finite() && height > 0.0 {
+                let axis = layout.axis(&lr.body);
+                *min_size = Some(crate::ir::MathSize {
+                    ascent: height / 2.0 + axis,
+                    descent: (height / 2.0 - axis).max(0.0),
+                });
+            }
+        }
+    }
+    Ok(result)
 }
 
-fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
+fn convert_element(
+    layout: &layout::Layout,
+    c: &Content,
+    styles: StyleChain,
+    block: bool,
+) -> Result<M> {
     if let Some(styled) = c.to_packed::<StyledElem>() {
-        return convert_inner(&styled.child, styles.chain(&styled.styles), block);
+        return convert_inner(layout, &styled.child, styles.chain(&styled.styles), block);
     }
     if let Some(eq) = c.to_packed::<EquationElem>() {
-        return convert_inner(&eq.body, styles, eq.block.get(styles));
+        return convert_inner(layout, &eq.body, styles, eq.block.get(styles));
     }
     if let Some(seq) = c.to_packed::<SequenceElem>() {
         let mut rows = vec![Vec::new()];
@@ -89,7 +144,7 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             } else {
                 rows.last_mut()
                     .unwrap()
-                    .push(convert_inner(child, styles, block)?);
+                    .push(convert_inner(layout, child, styles, block)?);
             }
         }
         while rows.last().is_some_and(|r| r.iter().all(empty)) {
@@ -105,7 +160,11 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
         let rows: Vec<Vec<M>> = matrix
             .rows
             .iter()
-            .map(|r| r.iter().map(|c| convert_inner(c, styles, block)).collect())
+            .map(|r| {
+                r.iter()
+                    .map(|c| convert_inner(layout, c, styles, block))
+                    .collect()
+            })
             .collect::<Result<_>>()?;
         let mut separators = Vec::new();
         if let Some(augment) = matrix.augment.get_cloned(styles) {
@@ -148,7 +207,7 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
         let rows = vector
             .children
             .iter()
-            .map(|c| Ok(vec![convert_inner(c, styles, block)?]))
+            .map(|c| Ok(vec![convert_inner(layout, c, styles, block)?]))
             .collect::<Result<_>>()?;
         return Ok(delimited(
             vector.delim.get(styles),
@@ -164,13 +223,14 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             rows: cases
                 .children
                 .iter()
-                .map(|c| Ok(vec![convert_inner(c, styles, block)?]))
+                .map(|c| Ok(vec![convert_inner(layout, c, styles, block)?]))
                 .collect::<Result<_>>()?,
             alignment: "left".into(),
             separators: vec![],
         };
         let delim = cases.delim.get(styles);
         return Ok(M::Delimiter {
+            min_size: None,
             open: if cases.reverse.get(styles) {
                 String::new()
             } else {
@@ -187,7 +247,7 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
     if let Some(accent) = c.to_packed::<AccentElem>() {
         return Ok(M::Accent {
             character: accent.accent.0.to_string(),
-            body: Box::new(convert_inner(&accent.base, styles, block)?),
+            body: Box::new(convert_inner(layout, &accent.base, styles, block)?),
         });
     }
     if let Some(binom) = c.to_packed::<BinomElem>() {
@@ -196,13 +256,14 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             if !lower.is_empty() {
                 lower.push(M::Text(",".into()));
             }
-            lower.push(convert_inner(item, styles, block)?);
+            lower.push(convert_inner(layout, item, styles, block)?);
         }
         return Ok(M::Delimiter {
+            min_size: None,
             open: "(".into(),
             close: ")".into(),
             body: Box::new(M::Fraction {
-                numerator: Box::new(convert_inner(&binom.upper, styles, block)?),
+                numerator: Box::new(convert_inner(layout, &binom.upper, styles, block)?),
                 denominator: Box::new(M::Sequence(lower)),
                 format: "noBar".into(),
             }),
@@ -215,9 +276,10 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             FracStyle::Horizontal => "lin",
         };
         let part = |c: &Content, parentheses: bool| -> Result<Box<M>> {
-            let body = convert_inner(c, styles, block)?;
+            let body = convert_inner(layout, c, styles, block)?;
             Ok(Box::new(if format == "lin" && parentheses {
                 M::Delimiter {
+                    min_size: None,
                     open: "(".into(),
                     close: ")".into(),
                     body: Box::new(body),
@@ -273,18 +335,18 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
         }
         "align-point" => M::AlignPoint,
         "hide" => M::Phantom {
-            body: Box::new(required(c, "body", styles, block)?),
+            body: Box::new(required(layout, c, "body", styles, block)?),
         },
         "tag" | "metadata" | "counter-update" | "linebreak" => M::Sequence(vec![]),
-        "class" => required(c, "body", styles, block)?,
+        "class" => required(layout, c, "body", styles, block)?,
         "op" => {
             let op = c.to_packed::<OpElem>().unwrap();
             styled_text(op.text.plain_text().to_string(), styles, true)?
         }
-        "limits" | "scripts" => required(c, "body", styles, block)?,
-        "attach" => attachments(c.to_packed::<AttachElem>().unwrap(), styles, block)?,
+        "limits" | "scripts" => required(layout, c, "body", styles, block)?,
+        "attach" => attachments(layout, c.to_packed::<AttachElem>().unwrap(), styles, block)?,
         "underline" | "overline" => M::Bar {
-            body: Box::new(required(c, "body", styles, block)?),
+            body: Box::new(required(layout, c, "body", styles, block)?),
             top: c.elem().name() == "overline",
         },
         "underbrace" | "overbrace" | "underbracket" | "overbracket" | "underparen"
@@ -310,12 +372,12 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             };
             let top = name.starts_with("over");
             let body = M::Group {
-                body: Box::new(required(c, "body", styles, block)?),
+                body: Box::new(required(layout, c, "body", styles, block)?),
                 character: character.into(),
                 top,
             };
             if let Some(annotation) = annotation {
-                let annotation = Box::new(convert_inner(&annotation, styles, block)?);
+                let annotation = Box::new(convert_inner(layout, &annotation, styles, block)?);
                 if top {
                     M::Limits {
                         base: Box::new(body),
@@ -376,7 +438,7 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             let cross = cancel.cross.get(styles);
             let inverted = cancel.inverted.get(styles);
             M::Cancel {
-                body: Box::new(convert_inner(&cancel.body, styles, block)?),
+                body: Box::new(convert_inner(layout, &cancel.body, styles, block)?),
                 rising: !horizontal && !vertical && (!inverted || cross),
                 falling: !horizontal && !vertical && (inverted || cross),
                 horizontal,
@@ -384,12 +446,12 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             }
         }
         "root" => M::Root {
-            body: Box::new(required(c, "radicand", styles, block)?),
-            index: optional(c, "index", styles, block)?,
+            body: Box::new(required(layout, c, "radicand", styles, block)?),
+            index: optional(layout, c, "index", styles, block)?,
         },
-        "lr" => left_right(c, styles, block)?,
+        "lr" => left_right(layout, c, styles, block)?,
         // Without a surrounding lr(), Typst leaves the glyph at its own size.
-        "mid" => required(c, "body", styles, block)?,
+        "mid" => required(layout, c, "body", styles, block)?,
         "primes" => {
             let count = c
                 .field_by_name("count")
@@ -402,7 +464,7 @@ fn convert_element(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
     })
 }
 
-fn left_right(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
+fn left_right(layout: &layout::Layout, c: &Content, styles: StyleChain, block: bool) -> Result<M> {
     fn has_middle(c: &Content) -> bool {
         if let Some(styled) = c.to_packed::<StyledElem>() {
             has_middle(&styled.child)
@@ -414,22 +476,34 @@ fn left_right(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
     }
     let body = field(c, "body").ok_or_else(|| anyhow!("missing math field body"))?;
     if !has_middle(&body) {
-        let mut body = convert_inner(&body, styles, block)?;
+        let mut body = convert_inner(layout, &body, styles, block)?;
         if let M::Sequence(ref mut sequence) = body
             && sequence.len() >= 2
-            && let (Some(open), Some(close)) = (
-                single_text(&sequence[0]),
-                single_text(sequence.last().unwrap()),
-            )
         {
-            let (open, close) = (open.into(), close.into());
-            sequence.pop();
-            sequence.remove(0);
-            return Ok(M::Delimiter {
-                open,
-                close,
-                body: Box::new(body),
-            });
+            let fence = |m: &M| {
+                single_text(m)
+                    .filter(|s| {
+                        s.chars().count() == 1
+                            && typst::math::Delimiter::char(s.chars().next().unwrap()).is_ok()
+                    })
+                    .map(str::to_owned)
+            };
+            let open = fence(&sequence[0]);
+            let close = fence(sequence.last().unwrap());
+            if open.is_some() || close.is_some() {
+                if close.is_some() {
+                    sequence.pop();
+                }
+                if open.is_some() {
+                    sequence.remove(0);
+                }
+                return Ok(M::Delimiter {
+                    min_size: None,
+                    open: open.unwrap_or_default(),
+                    close: close.unwrap_or_default(),
+                    body: Box::new(body),
+                });
+            }
         }
         return Ok(body);
     }
@@ -437,16 +511,28 @@ fn left_right(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
         Body(M),
         Separator(String),
     }
-    fn collect(c: &Content, styles: StyleChain, block: bool, out: &mut Vec<Part>) -> Result<()> {
+    fn collect(
+        layout: &layout::Layout,
+        c: &Content,
+        styles: StyleChain,
+        block: bool,
+        out: &mut Vec<Part>,
+    ) -> Result<()> {
         if let Some(styled) = c.to_packed::<StyledElem>() {
-            return collect(&styled.child, styles.chain(&styled.styles), block, out);
+            return collect(
+                layout,
+                &styled.child,
+                styles.chain(&styled.styles),
+                block,
+                out,
+            );
         }
         if let Some(sequence) = c.to_packed::<SequenceElem>() {
             for child in &sequence.children {
-                collect(child, styles, block, out)?;
+                collect(layout, child, styles, block, out)?;
             }
         } else if c.elem().name() == "mid" {
-            let body = required(c, "body", styles, block)?;
+            let body = required(layout, c, "body", styles, block)?;
             let separator = single_text(&body)
                 .filter(|s| s.chars().count() == 1)
                 .ok_or_else(|| anyhow!("a native middle delimiter requires one character"))?;
@@ -457,12 +543,12 @@ fn left_right(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
                 "multiline middle delimiters require --math-format svg"
             );
             // Nested lr() groups own their middle delimiters.
-            out.push(Part::Body(convert_inner(c, styles, block)?));
+            out.push(Part::Body(convert_inner(layout, c, styles, block)?));
         }
         Ok(())
     }
     let mut items = Vec::new();
-    collect(&body, styles, block, &mut items)?;
+    collect(layout, &body, styles, block, &mut items)?;
     let edge = |part: &Part| match part {
         Part::Body(m) => single_text(m).map(str::to_owned),
         _ => None,
@@ -504,6 +590,7 @@ fn left_right(c: &Content, styles: StyleChain, block: bool) -> Result<M> {
             body
         } else {
             M::Delimiter {
+                min_size: None,
                 open,
                 close,
                 body: Box::new(body),
@@ -538,13 +625,14 @@ fn uses_limits(c: &Content, styles: StyleChain, block: bool) -> bool {
 }
 
 fn attachments(
+    layout: &layout::Layout,
     c: &typst::foundations::Packed<AttachElem>,
     styles: StyleChain,
     block: bool,
 ) -> Result<M> {
     let convert = |c: Option<Content>| {
         c.as_ref()
-            .map(|c| convert_inner(c, styles, block).map(Box::new))
+            .map(|c| convert_inner(layout, c, styles, block).map(Box::new))
             .transpose()
     };
     let mut top = convert(c.t.get_cloned(styles))?;
@@ -571,7 +659,7 @@ fn attachments(
             limits: true,
         }
     } else {
-        let base = convert_inner(&c.base, styles, block)?;
+        let base = convert_inner(layout, &c.base, styles, block)?;
         if top.is_some() || bottom.is_some() {
             M::Limits {
                 base: Box::new(base),
@@ -632,6 +720,7 @@ pub(crate) fn uniform_matrix_cell(m: &M) -> bool {
 }
 fn delimited(delim: DelimiterPair, body: M) -> M {
     M::Delimiter {
+        min_size: None,
         open: delim.open().map(String::from).unwrap_or_default(),
         close: delim.close().map(String::from).unwrap_or_default(),
         body: Box::new(body),
@@ -757,7 +846,9 @@ pub fn plain(m: &M) -> String {
             ..
         } => format!("{character}{}", plain_scripts(sub, sup)),
         M::Root { body, .. } => format!("√({})", plain(body)),
-        M::Delimiter { open, close, body } => format!("{open}{}{close}", plain(body)),
+        M::Delimiter {
+            open, close, body, ..
+        } => format!("{open}{}{close}", plain(body)),
         M::DelimitedParts {
             open,
             close,

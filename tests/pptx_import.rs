@@ -778,6 +778,97 @@ fn hidden_matrix_cells_and_display_math_survive_import() {
 }
 
 #[test]
+fn matrix_fence_heights_follow_source_layout_and_survive_roundtrips() {
+    let p = compile(
+        r#"
+        $ mat(a,b;c,d) $
+        $ mat(a,std.hide(b);std.hide(c),std.hide(d)) $
+        $ mat(a,b;std.hide(c),std.hide(d)) $
+        $ mat(a,b;frac(1,2),d) $
+        $ mat(a,b;std.hide(frac(1,2)),std.hide(d)) $
+        $ mat(a,b;c,d; row-gap: #1em, delim: "[") $
+        $ vec(a, b, c) $
+        $ cases(a, b) $
+        $ frac(mat(a;b), 2) $
+        $ mat(mat(a;b); mat(c;d)) $
+        $ mat(a;b;c;d;e;f;g;h;i;j;k;l) $
+    "#,
+    );
+    fn collect(m: &MathExpr, out: &mut Vec<f64>) {
+        match m {
+            MathExpr::Delimiter {
+                body,
+                min_size,
+                open,
+                close,
+            } => {
+                if !open.is_empty() || !close.is_empty() {
+                    let size = min_size.unwrap_or_else(|| {
+                        panic!("source fence height was lost at {}: {m:?}", out.len())
+                    });
+                    out.push(size.ascent + size.descent);
+                }
+                collect(body, out);
+            }
+            MathExpr::Sequence(s) | MathExpr::Rows(s) => {
+                for m in s {
+                    collect(m, out);
+                }
+            }
+            MathExpr::Matrix { rows, .. } => {
+                for m in rows.iter().flatten() {
+                    collect(m, out);
+                }
+            }
+            MathExpr::Fraction {
+                numerator,
+                denominator,
+                ..
+            } => {
+                collect(numerator, out);
+                collect(denominator, out);
+            }
+            MathExpr::Styled { body, .. } | MathExpr::Phantom { body } => collect(body, out),
+            _ => {}
+        }
+    }
+    fn heights(p: &Presentation) -> Vec<f64> {
+        let mut out = vec![];
+        for e in elements(p) {
+            if let Element::Text(t) = e {
+                for m in t
+                    .paragraphs
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .filter_map(|r| r.math.as_ref())
+                {
+                    collect(m, &mut out);
+                }
+            }
+        }
+        out
+    }
+    let before = heights(&p);
+    assert_eq!(before.len(), 13);
+    assert_eq!(before[0], before[1]);
+    assert_eq!(before[0], before[2]);
+    assert_eq!(before[3], before[4]);
+    assert!(before[3] > before[0]);
+    assert!(before[5] > before[0]);
+    assert!(
+        before[12] > 8.0,
+        "assembled tall fences need their complete height"
+    );
+    let (imported, back, _) = roundtrip(&p);
+    for after in [heights(&imported), heights(&back)] {
+        assert_eq!(before.len(), after.len());
+        for (a, b) in before.iter().zip(after) {
+            assert!((a - b).abs() < 0.002, "fence changed from {a}em to {b}em");
+        }
+    }
+}
+
+#[test]
 fn equation_array_alignment_and_literal_ampersands_stay_distinct() {
     let p = compile("$ a &= b \\ c &= d + \"&\" $");
     let (imported, back, _) = roundtrip(&p);

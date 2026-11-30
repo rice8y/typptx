@@ -119,7 +119,7 @@ fn convert_document(
         .flat_map(|pages| std::iter::repeat_n(pages.start + 1, pages.len()))
         .collect();
     let mut output = Presentation {
-        schema_version: 21,
+        schema_version: 22,
         slides: Vec::new(),
         diagnostics: Vec::new(),
         fonts: Vec::new(),
