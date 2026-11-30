@@ -5,13 +5,13 @@
 #let pptx-par-spacing = 0.8em
 #let pptx-block-gap = 0.9em
 #let pptx-column-gap = 1.5em
-#let pptx-cell-inset = 0.4em
-#let pptx-table-size = pptx-body-size * 0.85
+// Keep source cell padding relative to table type; a length/dictionary overrides it.
+#let pptx-cell-inset = auto
 #let pptx-check-overflow = true
 
 #let pptx-prose(role: "body", fill: pptx-ink, weight: "regular", lang: "en", body) = {
   set text(
-    font: if role == "title" { pptx-title-font } else { pptx-font },
+    font: if role == "title" { pptx-title-font } else if role == "table" { pptx-table-font } else { pptx-font },
     size: if role == "title" { pptx-title-size } else if role == "table" { pptx-table-size } else { pptx-body-size },
     fill: fill, weight: weight, lang: lang, top-edge: "cap-height", bottom-edge: "baseline",
   )

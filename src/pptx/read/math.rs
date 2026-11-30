@@ -20,6 +20,85 @@ fn flag(node: Node<'_, '_>, name: &str, default: bool) -> bool {
         attr(n, "val").is_none_or(|v| matches!(v, "1" | "true" | "on"))
     })
 }
+
+fn sequence(nodes: &[Node<'_, '_>], depth: usize) -> Result<M> {
+    let mut seq = nodes
+        .iter()
+        .map(|&n| expression(n, depth + 1))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(if seq.len() == 1 {
+        seq.pop().unwrap()
+    } else {
+        M::Sequence(seq)
+    })
+}
+
+fn math_run_properties<'a, 'input>(n: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+    n.children().find(|n| {
+        n.tag_name().name() == "rPr"
+            && n.tag_name().namespace()
+                == Some("http://schemas.openxmlformats.org/officeDocument/2006/math")
+    })
+}
+
+fn fence_font_size(n: Node<'_, '_>) -> Option<f64> {
+    let p = n.children().find(|n| {
+        n.tag_name().name() == "rPr"
+            && n.tag_name().namespace()
+                == Some("http://schemas.openxmlformats.org/drawingml/2006/main")
+    })?;
+    if attr(child(p, "latin")?, "typeface")? != "Cambria Math" {
+        return None;
+    }
+    let size: f64 = attr(p, "sz")?.parse().ok()?;
+    (size.is_finite() && size > 0.0).then_some(size)
+}
+
+fn fence_font_reset(n: Node<'_, '_>, size: f64) -> bool {
+    n.tag_name().name() == "r"
+        && children(n, "t")
+            .filter_map(|t| t.text())
+            .collect::<String>()
+            == "\u{200b}"
+        && math_run_properties(n).is_some_and(|p| flag(p, "nor", false))
+        && fence_font_size(n) == Some(size)
+}
+
+fn fence_strut(n: Node<'_, '_>, ascent: bool) -> Option<f64> {
+    use crate::math::layout::{STRUT_ASCENT, STRUT_DESCENT};
+    if n.tag_name().name() != "phant" {
+        return None;
+    }
+    let p = child(n, "phantPr")?;
+    if flag(p, "show", true)
+        || !flag(p, "zeroWid", false)
+        || flag(p, "zeroAsc", false) == ascent
+        || flag(p, "zeroDesc", false) != ascent
+    {
+        return None;
+    }
+    let e = child(n, "e")?;
+    let runs: Vec<_> = e
+        .children()
+        .filter(|n| n.is_element() && !n.tag_name().name().ends_with("Pr"))
+        .collect();
+    if runs.len() != 1 || runs[0].tag_name().name() != "r" {
+        return None;
+    }
+    let r = runs[0];
+    if children(r, "t")
+        .filter_map(|t| t.text())
+        .collect::<String>()
+        != "("
+    {
+        return None;
+    }
+    let p = math_run_properties(r)?;
+    if !flag(p, "nor", false) || !flag(p, "lit", false) {
+        return None;
+    }
+    Some(fence_font_size(r)? * if ascent { STRUT_ASCENT } else { STRUT_DESCENT })
+}
 fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
     ensure!(depth < 128, "Office Math nesting exceeds 128 levels");
     let nested = |name: &str| -> Result<Box<M>> {
@@ -50,7 +129,33 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
             }
         }
         "r" => {
-            let body = M::Text(children(n, "t").filter_map(|n| n.text()).collect());
+            let text: String = children(n, "t").filter_map(|n| n.text()).collect();
+            // Unescaped ampersands in an equation-array row are alignment
+            // points; m:lit marks actual ampersand glyphs. Nested fractions
+            // and other arguments establish their own math scope.
+            let in_array = n.parent().is_some_and(|p| {
+                p.tag_name().name() == "e"
+                    && p.parent().is_some_and(|p| p.tag_name().name() == "eqArr")
+            });
+            let literal = child(n, "rPr").is_some_and(|p| flag(p, "lit", false));
+            let body = if in_array && !literal && text.contains('&') {
+                let mut parts = Vec::new();
+                for (i, part) in text.split('&').enumerate() {
+                    if i > 0 {
+                        parts.push(M::AlignPoint);
+                    }
+                    if !part.is_empty() {
+                        parts.push(M::Text(part.into()));
+                    }
+                }
+                if parts.len() == 1 {
+                    parts.pop().unwrap()
+                } else {
+                    M::Sequence(parts)
+                }
+            } else {
+                M::Text(text)
+            };
             let Some(p) = child(n, "rPr") else {
                 return Ok(body);
             };
@@ -123,7 +228,36 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
             let p = props("dPr");
             let open = property(p, "begChr").unwrap_or("(").into();
             let close = property(p, "endChr").unwrap_or(")").into();
-            let parts = children(n, "e")
+            let arguments: Vec<_> = children(n, "e").collect();
+            // Recover the dimensional constraint rather than importing the
+            // invisible sizing glyphs as user-visible mathematical content.
+            if arguments.len() == 1 {
+                let nodes: Vec<_> = arguments[0]
+                    .children()
+                    .filter(|n| n.is_element() && !n.tag_name().name().ends_with("Pr"))
+                    .collect();
+                let size = child(p, "ctrlPr").and_then(fence_font_size);
+                if nodes.len() >= 4
+                    && let (Some(ascent), Some(descent), Some(size)) = (
+                        fence_strut(nodes[nodes.len() - 3], true),
+                        fence_strut(nodes[nodes.len() - 2], false),
+                        size,
+                    )
+                    && fence_font_reset(*nodes.last().unwrap(), size)
+                {
+                    return Ok(M::Delimiter {
+                        open,
+                        close,
+                        body: Box::new(sequence(&nodes[..nodes.len() - 3], depth)?),
+                        min_size: Some(crate::ir::MathSize {
+                            ascent: ascent / size,
+                            descent: descent / size,
+                        }),
+                    });
+                }
+            }
+            let parts = arguments
+                .into_iter()
                 .map(|n| expression(n, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
             if parts.len() == 1 {
@@ -131,6 +265,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                     open,
                     close,
                     body: Box::new(parts.into_iter().next().unwrap()),
+                    min_size: None,
                 }
             } else {
                 M::DelimitedParts {
@@ -245,7 +380,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                     && !flag(p, "zeroDesc", false),
                 "zero-size Office Math phantoms are unsupported"
             );
-            if flag(p, "show", false) {
+            if flag(p, "show", true) {
                 *nested("e")?
             } else {
                 M::Phantom { body: nested("e")? }
@@ -253,4 +388,63 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
         }
         _ => bail!("unsupported Office Math element: {}", n.tag_name().name()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_fence_constraints_require_the_complete_font_reset() {
+        // PowerPoint normalizes booleans to on/off and val-less properties
+        // when saving. Its extra run attributes must not break recognition.
+        let xml = r#"<m:d xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <m:dPr><m:ctrlPr><a:rPr sz="2400" i="1"><a:latin typeface="Cambria Math"/></a:rPr></m:ctrlPr></m:dPr>
+          <m:e><m:r><m:t>x</m:t></m:r>
+            <m:phant><m:phantPr><m:show m:val="off"/><m:zeroWid m:val="on"/><m:zeroDesc m:val="on"/></m:phantPr>
+              <m:e><m:r><m:rPr><m:lit/><m:nor/></m:rPr><a:rPr sz="4919" i="0"><a:latin typeface="Cambria Math"/></a:rPr><m:t>(</m:t></m:r></m:e>
+            </m:phant>
+            <m:phant><m:phantPr><m:show m:val="off"/><m:zeroWid m:val="on"/><m:zeroAsc m:val="on"/></m:phantPr>
+              <m:e><m:r><m:rPr><m:lit/><m:nor/></m:rPr><a:rPr sz="10288" i="0"><a:latin typeface="Cambria Math"/></a:rPr><m:t>(</m:t></m:r></m:e>
+            </m:phant>
+            <m:r><m:rPr><m:nor/></m:rPr><a:rPr sz="2400" i="0"><a:latin typeface="Cambria Math"/></a:rPr><m:t>&#x200b;</m:t></m:r>
+          </m:e>
+        </m:d>"#;
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let M::Delimiter { body, min_size, .. } = read(doc.root_element()).unwrap() else {
+            panic!("saved delimiter was lost");
+        };
+        assert_eq!(*body, M::Text("x".into()));
+        let size = min_size.unwrap();
+        assert!((size.ascent + size.descent - 2.392).abs() < 0.001);
+        for altered in [
+            xml.replace("&#x200b;", "y"),
+            xml.replace(
+                "<m:nor/></m:rPr><a:rPr sz=\"2400\"",
+                "</m:rPr><a:rPr sz=\"2400\"",
+            ),
+            xml.replace("sz=\"2400\" i=\"0\"", "sz=\"2500\" i=\"0\""),
+            xml.replace("<m:t>(</m:t>", "<m:t>(</m:t><m:t>y</m:t>"),
+        ] {
+            let doc = roxmltree::Document::parse(&altered).unwrap();
+            assert!(
+                read(doc.root_element()).is_err(),
+                "unrecognized phantom was silently discarded"
+            );
+        }
+    }
+
+    #[test]
+    fn phantoms_are_visible_unless_explicitly_hidden() {
+        for (show, hidden) in [("", false), ("<show/>", false), ("<show val=\"0\"/>", true)] {
+            let xml = format!("<phant><phantPr>{show}</phantPr><e><r><t>x</t></r></e></phant>");
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let m = read(doc.root_element()).unwrap();
+            if hidden {
+                assert!(matches!(m, M::Phantom { body } if *body == M::Text("x".into())));
+            } else {
+                assert_eq!(m, M::Text("x".into()));
+            }
+        }
+    }
 }

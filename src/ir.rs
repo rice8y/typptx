@@ -154,6 +154,10 @@ pub enum MathExpr {
         open: String,
         close: String,
         body: Box<MathExpr>,
+        /// Minimum fence extents, in local em, captured from the source glyphs.
+        /// Native Office delimiters may grow further when their contents grow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_size: Option<MathSize>,
     },
     /// Delimited expressions separated by a shared, vertically stretching glyph.
     DelimitedParts {
@@ -190,6 +194,12 @@ pub enum MathExpr {
         character: String,
         body: Box<MathExpr>,
     },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct MathSize {
+    pub ascent: f64,
+    pub descent: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -253,9 +253,6 @@ pub(in crate::lower) fn paragraph(
                 .location()
                 .and_then(|loc| capture.equations.get(&loc))
                 .unwrap_or(content);
-            let math = crate::math::convert(resolved)?;
-            run.text = crate::math::plain(&math);
-            run.math = Some(math);
             run.math_inline = crate::math::inline(resolved);
             // Match the font used by the Office Math writer in paragraph
             // defaults too; otherwise Office uses the source math font for
@@ -276,6 +273,10 @@ pub(in crate::lower) fn paragraph(
                     }
                 })
                 .collect();
+            let layout = crate::math::layout::Layout::from_text(eq_text.iter().map(|(_, t)| *t));
+            let math = crate::math::convert_with_layout(resolved, &layout)?;
+            run.text = crate::math::plain(&math);
+            run.math = Some(math);
             run.style.size = eq_text
                 .iter()
                 .map(|(l, t)| t.size.to_pt() * l.scale())

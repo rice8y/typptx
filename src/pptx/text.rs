@@ -818,10 +818,11 @@ pub(super) fn textbox(block: &TextBlock, id: usize, rels: &mut Relationships) ->
                 .paragraphs
                 .iter()
                 .flat_map(|p| {
-                    // Tight list boxes need the same advance rounding as cells
-                    // so Office does not introduce an extra soft line break.
+                    // Every wrapped paragraph needs the same advance rounding
+                    // as cells. Tight ordinary text (including mixed-size
+                    // title/subtitle lines) can otherwise wrap in Office too.
                     let fitted;
-                    let p = if block.wrap && matches!(block.role.as_str(), "list" | "outline") {
+                    let p = if block.wrap {
                         fitted = adapt_advances(p, Some(block.bounds.width));
                         &fitted
                     } else {

@@ -86,6 +86,7 @@ Repeated backgrounds and decorations become shared PowerPoint slide masters, edi
 - Typst input pages must have the same dimensions. Fonts that are not embedded must be installed locally.
 - Complex content may use separate objects or require `--allow-image-fallback` when exporting to PPTX.
 - Reflow can exceed a slide's height. Split the content or adjust the theme when compilation reports overflow.
+- Editable equations use Cambria Math. Matrix fences retain source dimensions with invisible sizing elements, but font variants and row spacing can still differ. After shrinking a matrix, its original minimum fence height remains until the equation is regenerated.
 - Imported charts become shapes and labels. Linked workbooks are not evaluated.
 - Some Office chart features, gradients, and effects, as well as warped WordArt and CJK vertical typesetting, are unsupported.
 - Unsupported PPTX objects stop conversion. Use `--report` for details or `--skip-unsupported` to omit them.

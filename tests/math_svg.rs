@@ -218,7 +218,14 @@ fn hidden_nested_math_stays_hidden_and_raw_code_stays_text() {
     let visible = svg(&document("$ f(x) = x^2 + 42 $"), None);
     assert_eq!(images(&hidden).len(), 1);
     assert!(images(&hidden)[0].0.width < images(&visible)[0].0.width);
-    assert!(slide_xml(&hidden).contains("$x^2$"));
+    let xml = slide_xml(&hidden);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let text: String = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "t")
+        .filter_map(|n| n.text())
+        .collect();
+    assert_eq!(text, "$x^2$");
 }
 
 #[test]

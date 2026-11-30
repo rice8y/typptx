@@ -93,6 +93,54 @@ pub(super) fn plan(slide: &Slide) -> Result<Plan, &'static str> {
     if !slide.links.is_empty() {
         return Err("independent hyperlink regions require the original coordinates");
     }
+    plan_visible(slide, None)
+}
+
+/// Animation keeps placement fixed, but its prose still contributes to the
+/// deck's typography. Analyze each visible state instead of overlapping all
+/// variants on one canvas or discarding the slide's text altogether.
+pub(super) fn typography_ids(slide: &Slide) -> Vec<(usize, bool)> {
+    let mut ids = Vec::new();
+    if let Some(animation) = &slide.animation {
+        for step in &animation.steps {
+            if let Ok(plan) = plan_visible(slide, Some(&step.visible)) {
+                plan.node.text_ids(&mut ids);
+            }
+        }
+    } else if let Ok(plan) = plan(slide) {
+        plan.node.text_ids(&mut ids);
+    }
+    // Background drawings can keep a whole slide on a fixed canvas. Long
+    // top-level prose on that slide is still evidence for the body style;
+    // short chart labels and captions are not. This uses the same length
+    // boundary as title inference below and never descends into figure groups.
+    let decorations = slide
+        .page_style
+        .as_ref()
+        .map(|s| s.decorations.as_slice())
+        .unwrap_or(&[]);
+    for (i, e) in slide.elements.iter().enumerate() {
+        if !decorations.contains(&i)
+            && let Some(t) = text(e)
+            && prose(t, slide.width)
+            && !is_title(t)
+            && t.paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .map(|r| r.text.chars().count())
+                .sum::<usize>()
+                > 160
+            && !ids.iter().any(|(id, _)| *id == i)
+        {
+            ids.push((i, false));
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+fn plan_visible(slide: &Slide, visible: Option<&[usize]>) -> Result<Plan, &'static str> {
     let decorations = slide
         .page_style
         .as_ref()
@@ -101,7 +149,7 @@ pub(super) fn plan(slide: &Slide) -> Result<Plan, &'static str> {
     let mut ids = Vec::new();
     let mut fixed = Vec::new();
     for (i, e) in slide.elements.iter().enumerate() {
-        if decorations.contains(&i) {
+        if decorations.contains(&i) || visible.is_some_and(|ids| !ids.contains(&i)) {
             continue;
         }
         if text(e).is_some_and(is_footer) {
