@@ -290,6 +290,24 @@ fn leaves(run: &Run) -> Vec<MathLeaf> {
 }
 
 #[test]
+fn underbrace_annotations_stay_inside_their_operand_and_keep_their_size() {
+    let p = compile("$ underbrace(a+b,n) + c $");
+    let (imported, back, _) = roundtrip(&p);
+    for p in [&imported, &back] {
+        let run = equations(p)[0];
+        assert!(
+            !matches!(run.math, Some(MathExpr::Rows(_))),
+            "annotation broke its parent equation"
+        );
+        let ls = leaves(run);
+        let n = ls.iter().find(|l| l.text == "n").unwrap();
+        let c = ls.iter().find(|l| l.text == "c").unwrap();
+        assert!((n.size / c.size - 0.7).abs() < 0.001, "{ls:?}");
+        assert!((n.baseline / c.size + 0.16).abs() < 0.001, "{ls:?}");
+    }
+}
+
+#[test]
 fn local_equation_size_and_color_survive_in_both_token_orders() {
     let p = compile(
         r#"$ #text(size: 36pt, fill: red)[$a$] + b $

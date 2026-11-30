@@ -2,24 +2,36 @@ use super::{brush, number, quote};
 use crate::ir::MathExpr as M;
 
 pub(super) fn expression(m: &M) -> String {
+    if let M::Rows(rows) = m {
+        rows_expression(rows)
+    } else {
+        nested(m)
+    }
+}
+
+fn rows_expression(rows: &[M]) -> String {
+    rows.iter()
+        .map(nested)
+        .collect::<Vec<_>>()
+        .join("/**/std.linebreak()/**/")
+}
+
+fn nested(m: &M) -> String {
     match m {
         M::Text(s) => text(s),
         M::AlignPoint => "&".into(),
         // Separate tokens without inserting SpaceElem content. A generated
         // syntactic space would become a real Office Math space on export.
-        M::Sequence(seq) => seq.iter().map(expression).collect::<Vec<_>>().join("/**/"),
-        M::Rows(rows) => rows
-            .iter()
-            .map(expression)
-            .collect::<Vec<_>>()
-            .join("/**/std.linebreak()/**/"),
+        M::Sequence(seq) => seq.iter().map(nested).collect::<Vec<_>>().join("/**/"),
+        // An inner equation array is one operand, not a break in its parent.
+        M::Rows(rows) => format!("lr({})", rows_expression(rows)),
         M::Fraction {
             numerator,
             denominator,
             format,
         } => {
-            let a = expression(numerator);
-            let b = expression(denominator);
+            let a = nested(numerator);
+            let b = nested(denominator);
             match format.as_str() {
                 "noBar" => format!("mat(delim: #none, row-gap: #(0em), {a}; {b})"),
                 "lin" => format!("frac({a}, {b}, style: \"horizontal\")"),
@@ -27,29 +39,29 @@ pub(super) fn expression(m: &M) -> String {
                 _ => format!("frac({a}, {b})"),
             }
         }
-        M::Scripts { base, sub, sup } => scripts(expression(base), sub, sup),
+        M::Scripts { base, sub, sup } => scripts(nested(base), sub, sup),
         M::PreScripts { base, sub, sup } => {
-            let mut args = vec![expression(base)];
+            let mut args = vec![nested(base)];
             if let Some(v) = sub {
-                args.push(format!("bl: {}", expression(v)));
+                args.push(format!("bl: {}", nested(v)));
             }
             if let Some(v) = sup {
-                args.push(format!("tl: {}", expression(v)));
+                args.push(format!("tl: {}", nested(v)));
             }
             format!("attach({})", args.join(", "))
         }
-        M::Limits { base, sub, sup } => scripts(format!("limits({})", expression(base)), sub, sup),
+        M::Limits { base, sub, sup } => scripts(format!("limits({})", nested(base)), sub, sup),
         M::Root { body, index } => {
             if let Some(i) = index {
-                format!("root({}, {})", expression(i), expression(body))
+                format!("root({}, {})", nested(i), nested(body))
             } else {
-                format!("sqrt({})", expression(body))
+                format!("sqrt({})", nested(body))
             }
         }
         M::Bar { body, top } => format!(
             "{}({})",
             if *top { "overline" } else { "underline" },
-            expression(body)
+            nested(body)
         ),
         M::Group {
             body,
@@ -65,9 +77,9 @@ pub(super) fn expression(m: &M) -> String {
                 (_, false) => "underset",
             };
             if matches!(name, "overset" | "underset") {
-                format!("{name}({}, {})", quote(character), expression(body))
+                format!("{name}({}, {})", quote(character), nested(body))
             } else {
-                format!("{name}({})", expression(body))
+                format!("{name}({})", nested(body))
             }
         }
         M::Delimiter {
@@ -81,7 +93,7 @@ pub(super) fn expression(m: &M) -> String {
                     "lr(size: #({}em), {}/**/{}/**/{})",
                     number(size.ascent + size.descent),
                     delimiter(open),
-                    expression(body),
+                    nested(body),
                     delimiter(close)
                 );
             }
@@ -94,11 +106,7 @@ pub(super) fn expression(m: &M) -> String {
                 } = body.as_ref()
                 && format == "noBar"
             {
-                return format!(
-                    "binom({}, {})",
-                    expression(numerator),
-                    expression(denominator)
-                );
+                return format!("binom({}, {})", nested(numerator), nested(denominator));
             }
             if let M::Matrix { .. } = body.as_ref() {
                 // mat() applies Typst's matrix-specific fence sizing rule;
@@ -110,7 +118,7 @@ pub(super) fn expression(m: &M) -> String {
                         quote(s)
                     }
                 });
-                return expression(body).replacen(
+                return nested(body).replacen(
                     "delim: #none",
                     &format!("delim: #({}, {})", pair[0], pair[1]),
                     1,
@@ -119,7 +127,7 @@ pub(super) fn expression(m: &M) -> String {
             format!(
                 "lr({}/**/{}/**/{})",
                 delimiter(open),
-                expression(body),
+                nested(body),
                 delimiter(close)
             )
         }
@@ -133,7 +141,7 @@ pub(super) fn expression(m: &M) -> String {
             delimiter(open),
             parts
                 .iter()
-                .map(expression)
+                .map(nested)
                 .collect::<Vec<_>>()
                 .join(&format!("/**/mid({})/**/", delimiter(separator))),
             delimiter(close)
@@ -162,13 +170,13 @@ pub(super) fn expression(m: &M) -> String {
             format!(
                 "mat(delim: #none, align: #{align}, {augment}{})",
                 rows.iter()
-                    .map(|r| r.iter().map(expression).collect::<Vec<_>>().join(", "))
+                    .map(|r| r.iter().map(nested).collect::<Vec<_>>().join(", "))
                     .collect::<Vec<_>>()
                     .join("; ")
             )
         }
         M::Styled { body, style } => {
-            let mut out = expression(body);
+            let mut out = nested(body);
             if style.normal || style.italic == Some(false) {
                 out = format!("upright({out})");
             }
@@ -205,11 +213,11 @@ pub(super) fn expression(m: &M) -> String {
             sup,
         ),
         M::Accent { body, character } => {
-            format!("accent({}, {})", expression(body), quote(character))
+            format!("accent({}, {})", nested(body), quote(character))
         }
         // Stay in math syntax. A code-mode call before `;` consumes the
         // matrix row separator as its statement terminator.
-        M::Phantom { body } => format!("std.hide({})", expression(body)),
+        M::Phantom { body } => format!("std.hide({})", nested(body)),
         M::Sized {
             body,
             scale,
@@ -217,8 +225,10 @@ pub(super) fn expression(m: &M) -> String {
         } => format!(
             "std.text(size: #({}em), baseline: #({}em), {})",
             number(*scale),
-            number(-offset),
-            expression(body)
+            // Text baseline em units resolve at the new font size, while the
+            // IR offset is measured in the enclosing equation's em.
+            number(-offset / scale),
+            nested(body)
         ),
         M::Cancel {
             body,
@@ -227,7 +237,7 @@ pub(super) fn expression(m: &M) -> String {
             horizontal,
             vertical,
         } => {
-            let mut out = expression(body);
+            let mut out = nested(body);
             if *rising || *falling {
                 out = format!(
                     "cancel({out}, inverted: #{}, cross: #{})",
@@ -248,10 +258,10 @@ pub(super) fn expression(m: &M) -> String {
 fn scripts(base: String, sub: &Option<Box<M>>, sup: &Option<Box<M>>) -> String {
     let mut args = vec![base];
     if let Some(v) = sub {
-        args.push(format!("b: {}", expression(v)));
+        args.push(format!("b: {}", nested(v)));
     }
     if let Some(v) = sup {
-        args.push(format!("t: {}", expression(v)));
+        args.push(format!("t: {}", nested(v)));
     }
     format!("attach({})", args.join(", "))
 }
