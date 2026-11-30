@@ -14,8 +14,17 @@ impl Writer {
         let Some(base) = base_style(paragraphs).cloned() else {
             return Ok(String::new());
         };
-        let paint = self.reflow.as_ref().unwrap().paint(&base);
-        let body = self.flow_sequence(paragraphs, &base)?;
+        self.flow_paragraphs_with_base(paragraphs, role, &base)
+    }
+
+    pub(crate) fn flow_paragraphs_with_base(
+        &mut self,
+        paragraphs: &[Paragraph],
+        role: &str,
+        base: &TextStyle,
+    ) -> Result<String> {
+        let paint = self.reflow.as_ref().unwrap().paint(base);
+        let body = self.flow_sequence(paragraphs, base)?;
         let weight = if base.bold { "bold" } else { "regular" };
         Ok(format!(
             "#pptx-prose(role: {}, fill: {paint}, weight: {}, lang: {})[\n{body}\n]",

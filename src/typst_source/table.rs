@@ -19,9 +19,12 @@ impl Writer {
                 .collect::<String>()
         };
         let mut entries = Vec::new();
+        // Cells share a table style. Inferring a new base for every cell erases
+        // code fonts, smaller labels and relative sizes between columns.
+        let table_style = super::reflow::base_style(table.cells.iter().flat_map(|c| &c.paragraphs));
         for cell in &table.cells {
-            let mut content = if reflow {
-                self.flow_paragraphs(&cell.paragraphs, "table")?
+            let mut content = if reflow && let Some(base) = table_style {
+                self.flow_paragraphs_with_base(&cell.paragraphs, "table", base)?
             } else {
                 self.paragraphs(&cell.paragraphs, 1., cell.wrap)?
             };
@@ -53,7 +56,14 @@ impl Writer {
                 );
             }
             let inset = if reflow {
-                "pptx-cell-inset".into()
+                let size = table_style.map_or(20., |s| s.size).max(1.);
+                format!(
+                    "if pptx-cell-inset == auto {{ (top: pptx-table-size * {}, right: pptx-table-size * {}, bottom: pptx-table-size * {}, left: pptx-table-size * {}) }} else {{ pptx-cell-inset }}",
+                    number(top / size),
+                    number(right / size),
+                    number(bottom / size),
+                    number(left / size),
+                )
             } else {
                 format!(
                     "(top: {}pt, right: {}pt, bottom: {}pt, left: {}pt)",

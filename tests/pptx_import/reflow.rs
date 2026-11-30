@@ -545,3 +545,42 @@ fn fixed_prose_with_background_drawings_contributes_to_body_typography() {
             < 0.01
     );
 }
+
+#[test]
+fn compact_table_keeps_relative_cell_styles_and_padding_during_reflow() {
+    let source = r#"
+#set text(size: 20pt)
+This ordinary body paragraph determines the shared body typography.
+
+#text(size: 16pt)[#table(columns: (200pt, 400pt), inset: 3pt,
+  ..range(16).map(i => (text(font: "DejaVu Sans Mono", size: 12pt, "code"), [Long explanatory cell text])).flatten()
+)]
+"#;
+    let p = pptx::read(&pptx::write(&compile(source)).unwrap()).unwrap();
+    for format in [
+        typst_source::SlidePackage::Touying,
+        typst_source::SlidePackage::Plain,
+    ] {
+        let b = bundle(&p, format);
+        let back = compile_bundle(&b).unwrap();
+        assert_eq!(back.slides.len(), 1);
+        let t = elements(&back)
+            .into_iter()
+            .find_map(|e| match e {
+                Element::Table(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(t.row_heights.len(), 16);
+        let code = &t.cells[0].paragraphs[0].runs[0];
+        let prose = &t.cells[1].paragraphs[0].runs[0];
+        assert_eq!(code.style.font, "DejaVu Sans Mono");
+        assert!((code.style.size - 12.).abs() < 0.01);
+        assert!((prose.style.size - 16.).abs() < 0.01);
+        assert!(
+            t.bounds.height < 400.,
+            "padding inflated the table: {}",
+            t.bounds.height
+        );
+    }
+}

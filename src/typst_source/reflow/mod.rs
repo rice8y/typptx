@@ -10,14 +10,18 @@ use layout::Node;
 pub(super) struct Theme {
     font: String,
     title_font: String,
+    table_font: String,
     body_size: f64,
     title_size: f64,
+    table_scale: f64,
     ink: [u8; 4],
     colors: Vec<[u8; 4]>,
 }
 
 /// Select the dominant character style, not a tiny leading superscript or marker.
-fn base_style<'a>(paragraphs: impl IntoIterator<Item = &'a Paragraph>) -> Option<&'a TextStyle> {
+pub(super) fn base_style<'a>(
+    paragraphs: impl IntoIterator<Item = &'a Paragraph>,
+) -> Option<&'a TextStyle> {
     let mut candidates: Vec<(&TextStyle, usize)> = Vec::new();
     for run in paragraphs.into_iter().flat_map(|p| &p.runs) {
         let weight = run.text.chars().filter(|c| !c.is_whitespace()).count()
@@ -79,7 +83,8 @@ impl Theme {
                 }
             }
         }
-        let body_style = base_style(body).or_else(|| base_style(tables));
+        let table_style = base_style(tables);
+        let body_style = base_style(body).or(table_style);
         let title_style = base_style(title);
         let base = body_style.or(title_style);
         let heading = title_style.or(base);
@@ -87,8 +92,10 @@ impl Theme {
         Self {
             font: base.map_or("Arial", |s| &s.font).into(),
             title_font: heading.map_or("Arial", |s| &s.font).into(),
+            table_font: table_style.or(base).map_or("Arial", |s| &s.font).into(),
             body_size,
             title_size: heading.map_or(body_size * 1.5, |s| s.size).max(1.),
+            table_scale: table_style.map_or(0.85, |s| s.size.max(1.) / body_size),
             ink: base.map_or([0, 0, 0, 255], |s| s.color),
             colors,
         }
@@ -109,11 +116,13 @@ impl Theme {
 
     pub(super) fn source(&self) -> String {
         format!(
-            "// Shared typography. Change these values to restyle reflowed content.\n#let pptx-font = {}\n#let pptx-title-font = {}\n#let pptx-body-size = {}pt\n#let pptx-title-size = {}pt\n#let pptx-ink = {}\n#let pptx-colors = ({})\n\n{}\n",
+            "// Shared typography. Change these values to restyle reflowed content.\n#let pptx-font = {}\n#let pptx-title-font = {}\n#let pptx-table-font = {}\n#let pptx-body-size = {}pt\n#let pptx-title-size = {}pt\n#let pptx-table-size = pptx-body-size * {}\n#let pptx-ink = {}\n#let pptx-colors = ({})\n\n{}\n",
             quote(&self.font),
             quote(&self.title_font),
+            quote(&self.table_font),
             number(self.body_size),
             number(self.title_size),
+            number(self.table_scale),
             color(self.ink),
             self.colors
                 .iter()
