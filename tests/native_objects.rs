@@ -296,7 +296,18 @@ fn source_kerning_and_inline_feature_overrides_survive_capture() {
     }
     let s = xml(&p);
     assert!(s.contains("kern=\"0\""));
-    assert!(s.contains("kern=\"1\""));
+    // Wrapped paragraphs carry the source kerning in their shaped advances,
+    // so Office kerning must be disabled to avoid applying it twice.
+    assert!(!s.contains("kern=\"1\""));
+    let mut unwrapped = p.clone();
+    for slide in &mut unwrapped.slides {
+        for element in &mut slide.elements {
+            if let Element::Text(t) = element {
+                t.wrap = false;
+            }
+        }
+    }
+    assert!(xml(&unwrapped).contains("kern=\"1\""));
 }
 
 #[test]

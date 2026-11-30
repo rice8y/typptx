@@ -70,9 +70,33 @@ Target <target>
                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
                 "id"
             )) == Some(id))
-            .count(),
+            // Advance compensation can split linked text into native runs.
+            // They still belong to one object and share the same relationship.
+            .map(|n| n
+                .ancestors()
+                .find(|a| matches!(a.tag_name().name(), "sp" | "pic"))
+                .unwrap()
+                .id())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
         3
     );
+    let linked_text: String = links
+        .iter()
+        .filter(|n| {
+            n.attribute((
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "id",
+            )) == Some(id)
+        })
+        .filter_map(|n| n.ancestors().find(|a| a.tag_name().name() == "r"))
+        .flat_map(|r| {
+            r.children()
+                .filter(|n| n.tag_name().name() == "t")
+                .filter_map(|n| n.text())
+        })
+        .collect();
+    assert_eq!(linked_text, "Text link");
     assert!(
         links
             .iter()

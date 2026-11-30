@@ -296,6 +296,62 @@ fn explicit_tracking_is_distinct_from_shaped_advance_adjustments() {
 }
 
 #[test]
+fn wrapped_mixed_size_paragraphs_compensate_office_advance_rounding() {
+    let (p, _) = compile(
+        "#block(width: 450pt)[#text(size: 26pt)[Heading]\\ #text(size: 18pt)[Animation, layout, recall and one source for two outputs]]",
+    );
+    let source: Vec<_> = runs(&p)
+        .into_iter()
+        .flat_map(|r| r.advances.iter().map(move |a| (a, r.style.size)))
+        .collect();
+    assert!(!source.is_empty());
+    let xml = slide_xml(&p);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    assert_eq!(
+        doc.descendants()
+            .filter(|n| n.tag_name().name() == "txBody")
+            .count(),
+        1
+    );
+    assert_eq!(
+        doc.descendants()
+            .filter(|n| n.tag_name().name() == "br")
+            .count(),
+        1
+    );
+    let mut source = source.into_iter();
+    let mut actual = 0.;
+    let mut expected = 0.;
+    for n in doc
+        .descendants()
+        .filter(|n| matches!(n.tag_name().name(), "r" | "br"))
+    {
+        if n.tag_name().name() == "br" {
+            actual = 0.;
+            expected = 0.;
+            continue;
+        }
+        let props = n.children().find(|n| n.tag_name().name() == "rPr").unwrap();
+        let spacing = props.attribute("spc").unwrap().parse::<f64>().unwrap() / 100.;
+        let size = props.attribute("sz").unwrap().parse::<f64>().unwrap() / 100.;
+        let text = n
+            .children()
+            .find(|n| n.tag_name().name() == "t")
+            .unwrap()
+            .text()
+            .unwrap();
+        for c in text.chars() {
+            let (advance, source_size) = source.next().unwrap();
+            assert_eq!(c, advance.character);
+            actual += (advance.nominal * size * 8.).round() / 8. + spacing;
+            expected += advance.shaped * source_size;
+            assert!((actual - expected).abs() < 0.006, "{actual} != {expected}");
+        }
+    }
+    assert!(source.next().is_none());
+}
+
+#[test]
 fn inline_tracking_overrides_restore_the_parent_style() {
     let (p, c) = compile(
         r#"

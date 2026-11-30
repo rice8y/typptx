@@ -62,7 +62,19 @@ fn cff2_fonts_are_embedded_without_replacing_the_native_paragraphs() {
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
-    assert_eq!(xml.matches("Hello World").count(), 2);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let paragraphs: Vec<String> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "p")
+        .map(|p| {
+            p.descendants()
+                .filter(|n| n.tag_name().name() == "t")
+                .filter_map(|n| n.text())
+                .collect()
+        })
+        .filter(|s: &String| !s.is_empty())
+        .collect();
+    assert_eq!(paragraphs, ["Hello World", "Hello World"]);
     for font in &p.fonts {
         assert!(xml.contains(&font.family));
     }
