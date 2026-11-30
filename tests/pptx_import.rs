@@ -8,6 +8,9 @@ use typptx::{ir::*, lower, pptx, typst_source, world::CompilerWorld};
 #[path = "pptx_import/reflow.rs"]
 mod reflow;
 
+#[path = "pptx_import/math_roundtrip.rs"]
+mod math_roundtrip;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");

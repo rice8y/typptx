@@ -1,0 +1,46 @@
+use super::*;
+
+fn equations(p: &Presentation) -> Vec<&Run> {
+    elements(p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Text(t) => Some(t),
+            _ => None,
+        })
+        .flat_map(|t| &t.paragraphs)
+        .flat_map(|p| &p.runs)
+        .filter(|r| r.math.is_some())
+        .collect()
+}
+
+#[test]
+fn repeated_math_roundtrips_do_not_accumulate_spaces_or_width() {
+    let mut p = compile("$ mat(a,b;c,d) $\n\n$ a #h(1em) b #h(1em/6) c $\n\n$ a &= b \\ c &= d $");
+    let original: Vec<_> = equations(&p).iter().map(|r| r.text.clone()).collect();
+    let mut widths: Option<Vec<f64>> = None;
+    for cycle in 1..=4 {
+        p = roundtrip(&p).1;
+        let runs = equations(&p);
+        assert_eq!(
+            runs.iter().map(|r| &r.text).collect::<Vec<_>>(),
+            original.iter().collect::<Vec<_>>(),
+            "cycle {cycle}"
+        );
+        let actual: Vec<_> = runs
+            .iter()
+            .map(|r| r.source_width.unwrap() * r.style.size)
+            .collect();
+        if let Some(widths) = &widths {
+            for (expected, actual) in widths.iter().zip(&actual) {
+                assert!(
+                    (expected - actual).abs() < 0.05,
+                    "cycle {cycle}: {expected}pt became {actual}pt"
+                );
+            }
+        } else {
+            // The first import selects the native Office math font. Further
+            // conversions must not introduce any additional width changes.
+            widths = Some(actual);
+        }
+    }
+}

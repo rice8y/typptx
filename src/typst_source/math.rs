@@ -5,8 +5,14 @@ pub(super) fn expression(m: &M) -> String {
     match m {
         M::Text(s) => text(s),
         M::AlignPoint => "&".into(),
-        M::Sequence(seq) => seq.iter().map(expression).collect::<Vec<_>>().join(" "),
-        M::Rows(rows) => rows.iter().map(expression).collect::<Vec<_>>().join(" \\ "),
+        // Separate tokens without inserting SpaceElem content. A generated
+        // syntactic space would become a real Office Math space on export.
+        M::Sequence(seq) => seq.iter().map(expression).collect::<Vec<_>>().join("/**/"),
+        M::Rows(rows) => rows
+            .iter()
+            .map(expression)
+            .collect::<Vec<_>>()
+            .join("/**/std.linebreak()/**/"),
         M::Fraction {
             numerator,
             denominator,
@@ -72,7 +78,7 @@ pub(super) fn expression(m: &M) -> String {
         } => {
             if let Some(size) = min_size {
                 return format!(
-                    "lr(size: #({}em), {} {} {})",
+                    "lr(size: #({}em), {}/**/{}/**/{})",
                     number(size.ascent + size.descent),
                     delimiter(open),
                     expression(body),
@@ -111,7 +117,7 @@ pub(super) fn expression(m: &M) -> String {
                 );
             }
             format!(
-                "lr({} {} {})",
+                "lr({}/**/{}/**/{})",
                 delimiter(open),
                 expression(body),
                 delimiter(close)
@@ -123,13 +129,13 @@ pub(super) fn expression(m: &M) -> String {
             separator,
             parts,
         } => format!(
-            "lr({} {} {})",
+            "lr({}/**/{}/**/{})",
             delimiter(open),
             parts
                 .iter()
                 .map(expression)
                 .collect::<Vec<_>>()
-                .join(&format!(" mid({}) ", delimiter(separator))),
+                .join(&format!("/**/mid({})/**/", delimiter(separator))),
             delimiter(close)
         ),
         M::Matrix {
@@ -256,14 +262,14 @@ fn text(s: &str) -> String {
                 )
             {
                 c.to_string()
-            } else if c.is_whitespace() {
-                "std.h(#(0.25em))".into()
             } else {
+                // Quoted whitespace keeps its Unicode width, including the
+                // em/sixth-em spaces used for explicit Typst h() spacing.
                 quote(&c.to_string())
             }
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join("/**/")
 }
 
 // A string literal is a text box in math mode and cannot stretch. Interpolate
