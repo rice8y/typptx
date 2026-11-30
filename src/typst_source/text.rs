@@ -361,7 +361,12 @@ fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
 pub(super) fn decorated_run(run: &Run, args: Vec<String>) -> String {
     let s = &run.style;
     let mut body = if let Some(m) = &run.math {
-        format!("${}$", math::expression(m))
+        let expression = math::expression(m);
+        if run.math_inline {
+            format!("${expression}$")
+        } else {
+            format!("$ {expression} $")
+        }
     } else {
         run.text
             .split('\n')

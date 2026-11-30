@@ -168,13 +168,15 @@ pub(super) fn expression(m: &M) -> String {
         M::Accent { body, character } => {
             format!("accent({}, {})", expression(body), quote(character))
         }
-        M::Phantom { body } => format!("#hide[${}$]", expression(body)),
+        // Stay in math syntax. A code-mode call before `;` consumes the
+        // matrix row separator as its statement terminator.
+        M::Phantom { body } => format!("std.hide({})", expression(body)),
         M::Sized {
             body,
             scale,
             offset,
         } => format!(
-            "#text(size: {}em, baseline: {}em)[${}$]",
+            "std.text(size: #({}em), baseline: #({}em), {})",
             number(*scale),
             number(-offset),
             expression(body)
@@ -225,7 +227,7 @@ fn text(s: &str) -> String {
             {
                 c.to_string()
             } else if c.is_whitespace() {
-                "#h(0.25em)".into()
+                "std.h(#(0.25em))".into()
             } else {
                 quote(&c.to_string())
             }

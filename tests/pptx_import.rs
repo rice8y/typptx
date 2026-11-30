@@ -740,6 +740,44 @@ fn roots_accents_scripts_and_math_decorations_remain_native() {
 }
 
 #[test]
+fn hidden_matrix_cells_and_display_math_survive_import() {
+    let p = compile("$ mat(a, std.hide(b); std.hide(c), std.hide(d)) $\n\nInline $frac(x,y)$.");
+    let imported = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    for format in [
+        typst_source::SlidePackage::Touying,
+        typst_source::SlidePackage::Plain,
+    ] {
+        let (back, _) = compile_import_with(&imported, format);
+        let math: Vec<_> = elements(&back)
+            .into_iter()
+            .filter_map(|e| match e {
+                Element::Text(t) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| &t.paragraphs)
+            .flat_map(|p| &p.runs)
+            .filter(|r| r.math.is_some())
+            .collect();
+        assert_eq!(math.len(), 2);
+        assert!(!math[0].math_inline, "display math became inline");
+        assert!(math[1].math_inline, "inline math became display");
+        fn matrix(m: &MathExpr) -> Option<&Vec<Vec<MathExpr>>> {
+            match m {
+                MathExpr::Matrix { rows, .. } => Some(rows),
+                MathExpr::Delimiter { body, .. } | MathExpr::Styled { body, .. } => matrix(body),
+                MathExpr::Sequence(items) => items.iter().find_map(matrix),
+                _ => None,
+            }
+        }
+        let rows = matrix(math[0].math.as_ref().unwrap()).unwrap();
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+        assert!(matches!(rows[0][1], MathExpr::Phantom { .. }));
+        assert!(matches!(rows[1][0], MathExpr::Phantom { .. }));
+        assert!(matches!(rows[1][1], MathExpr::Phantom { .. }));
+    }
+}
+
+#[test]
 fn rectangular_custom_picture_masks_keep_original_media_and_crop() {
     let dir = tempfile::tempdir().unwrap();
     image::RgbaImage::from_pixel(100, 50, image::Rgba([12, 145, 211, 255]))
