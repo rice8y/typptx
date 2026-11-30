@@ -237,7 +237,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                     .filter(|n| n.is_element() && !n.tag_name().name().ends_with("Pr"))
                     .collect();
                 let size = child(p, "ctrlPr").and_then(fence_font_size);
-                if nodes.len() >= 4
+                if nodes.len() >= 3
                     && let (Some(ascent), Some(descent), Some(size)) = (
                         fence_strut(nodes[nodes.len() - 3], true),
                         fence_strut(nodes[nodes.len() - 2], false),

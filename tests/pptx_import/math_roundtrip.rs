@@ -44,3 +44,27 @@ fn repeated_math_roundtrips_do_not_accumulate_spaces_or_width() {
         }
     }
 }
+
+#[test]
+fn empty_sized_fences_keep_their_constraints() {
+    let p = compile("$ lr(size: #3em, ()) $\n\n$ lr(size: #3em, ( )) $");
+    let (imported, back, _) = roundtrip(&p);
+    for deck in [&imported, &back] {
+        let runs = equations(deck);
+        assert_eq!(runs.len(), 2);
+        for run in runs {
+            let MathExpr::Delimiter {
+                open,
+                close,
+                min_size,
+                ..
+            } = run.math.as_ref().unwrap()
+            else {
+                panic!("empty fence was lost: {:?}", run.math);
+            };
+            assert_eq!((open.as_str(), close.as_str()), ("(", ")"));
+            let size = min_size.unwrap();
+            assert!((size.ascent + size.descent - 3.).abs() < 0.002);
+        }
+    }
+}
