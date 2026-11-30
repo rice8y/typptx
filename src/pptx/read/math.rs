@@ -99,6 +99,117 @@ fn fence_strut(n: Node<'_, '_>, ascent: bool) -> Option<f64> {
     }
     Some(fence_font_size(r)? * if ascent { STRUT_ASCENT } else { STRUT_DESCENT })
 }
+fn math_children<'a, 'i>(n: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    n.children()
+        .filter(|n| n.is_element() && !n.tag_name().name().ends_with("Pr"))
+        .collect()
+}
+
+fn matrix_alignment(n: Node<'_, '_>) -> String {
+    child(n, "mPr")
+        .and_then(|p| p.descendants().find(|n| n.tag_name().name() == "mcJc"))
+        .and_then(|n| attr(n, "val"))
+        .unwrap_or("center")
+        .into()
+}
+
+// The native writer splits augmented matrices at each vertical rule. Its
+// zero-width row copies make every segment use the same row heights. Recover
+// the visible cells only when the hidden copies match the complete row.
+// Unrelated or inconsistent zero-width phantoms remain unsupported.
+fn augmented_matrix(arguments: &[Node<'_, '_>], depth: usize) -> Result<Option<M>> {
+    if arguments.len() < 2 {
+        return Ok(None);
+    }
+    let mut rows: Vec<Vec<M>> = Vec::new();
+    let mut helpers: Vec<Vec<Option<M>>> = Vec::new();
+    let mut alignment = None;
+    let mut separators = Vec::new();
+    let mut columns = 0;
+    for argument in arguments {
+        let nodes = math_children(*argument);
+        let [matrix] = nodes.as_slice() else {
+            return Ok(None);
+        };
+        if matrix.tag_name().name() != "m" {
+            return Ok(None);
+        }
+        let current_alignment = matrix_alignment(*matrix);
+        if alignment.as_ref().is_some_and(|a| a != &current_alignment) {
+            return Ok(None);
+        }
+        alignment = Some(current_alignment);
+        let source_rows: Vec<_> = children(*matrix, "mr").collect();
+        if source_rows.is_empty() || (!rows.is_empty() && source_rows.len() != rows.len()) {
+            return Ok(None);
+        }
+        if rows.is_empty() {
+            rows.resize_with(source_rows.len(), Vec::new);
+            helpers.resize_with(source_rows.len(), Vec::new);
+        }
+        let mut width = None;
+        for (i, row) in source_rows.into_iter().enumerate() {
+            let cells: Vec<_> = children(row, "e").collect();
+            if cells.is_empty() || width.is_some_and(|w| w != cells.len()) {
+                return Ok(None);
+            }
+            width = Some(cells.len());
+            let mut helper = None;
+            for (j, cell) in cells.into_iter().enumerate() {
+                let mut nodes = math_children(cell);
+                if j == 0
+                    && let Some(&last) = nodes.last()
+                    && last.tag_name().name() == "phant"
+                    && let Some(p) = child(last, "phantPr")
+                    && !flag(p, "show", true)
+                    && flag(p, "zeroWid", false)
+                    && !flag(p, "zeroAsc", false)
+                    && !flag(p, "zeroDesc", false)
+                    && let Some(body) = child(last, "e")
+                {
+                    helper = Some(expression(body, depth + 1)?);
+                    nodes.pop();
+                }
+                rows[i].push(sequence(&nodes, depth + 1)?);
+            }
+            helpers[i].push(helper);
+        }
+        columns += width.unwrap();
+        separators.push(columns);
+    }
+    fn flatten<'a>(m: &'a M, out: &mut Vec<&'a M>) {
+        if let M::Sequence(s) = m {
+            for m in s {
+                flatten(m, out);
+            }
+        } else {
+            out.push(m);
+        }
+    }
+    for (row, copies) in rows.iter().zip(&helpers) {
+        if copies.iter().any(Option::is_some) && copies.iter().any(Option::is_none) {
+            return Ok(None);
+        }
+        let mut expected = Vec::new();
+        for cell in row {
+            flatten(cell, &mut expected);
+        }
+        for copy in copies.iter().flatten() {
+            let mut actual = Vec::new();
+            flatten(copy, &mut actual);
+            if actual != expected {
+                return Ok(None);
+            }
+        }
+    }
+    separators.pop();
+    Ok(Some(M::Matrix {
+        rows,
+        alignment: alignment.unwrap(),
+        separators,
+    }))
+}
+
 fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
     ensure!(depth < 128, "Office Math nesting exceeds 128 levels");
     let nested = |name: &str| -> Result<Box<M>> {
@@ -229,6 +340,13 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
             let open = property(p, "begChr").unwrap_or("(").into();
             let close = property(p, "endChr").unwrap_or(")").into();
             let arguments: Vec<_> = children(n, "e").collect();
+            if property(p, "begChr") == Some("")
+                && property(p, "endChr") == Some("")
+                && property(p, "sepChr").unwrap_or("|") == "|"
+                && let Some(matrix) = augmented_matrix(&arguments, depth + 1)?
+            {
+                return Ok(matrix);
+            }
             // Recover the dimensional constraint rather than importing the
             // invisible sizing glyphs as user-visible mathematical content.
             if arguments.len() == 1 {
@@ -288,14 +406,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                 !rows.is_empty() && rows.iter().all(|r| !r.is_empty()),
                 "Office Math matrix has an empty row"
             );
-            let alignment = child(n, "mPr")
-                .and_then(|p| {
-                    p.descendants()
-                        .find(|n| n.is_element() && n.tag_name().name() == "mcJc")
-                })
-                .and_then(|n| attr(n, "val"))
-                .unwrap_or("center")
-                .into();
+            let alignment = matrix_alignment(n);
             M::Matrix {
                 rows,
                 alignment,
@@ -393,6 +504,31 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn augmented_matrix_helpers_must_match_the_visible_row() {
+        let copy = "<phant><phantPr><show val=\"0\"/><zeroWid/></phantPr><e><r><t>a</t></r><r><t>b</t></r></e></phant>";
+        let xml = format!(
+            "<d><dPr><begChr val=\"\"/><endChr val=\"\"/><sepChr val=\"|\"/></dPr><e><m><mr><e><r><t>a</t></r>{copy}</e></mr></m></e><e><m><mr><e><r><t>b</t></r>{copy}</e></mr></m></e></d>"
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        assert!(
+            matches!(read(doc.root_element()).unwrap(), M::Matrix { rows, separators, .. }
+            if rows == vec![vec![M::Text("a".into()), M::Text("b".into())]] && separators == vec![1])
+        );
+        for altered in [
+            xml.replacen(copy, &copy.replace("<t>b</t>", "<t>x</t>"), 1),
+            xml.replacen(copy, "", 1),
+            xml.replace("<show val=\"0\"/>", "<show val=\"1\"/>"),
+            xml.replace("<zeroWid/>", "<zeroWid/><zeroAsc/>"),
+        ] {
+            let doc = roxmltree::Document::parse(&altered).unwrap();
+            assert!(
+                read(doc.root_element()).is_err(),
+                "unrecognized row phantom was discarded"
+            );
+        }
+    }
 
     #[test]
     fn saved_fence_constraints_require_the_complete_font_reset() {

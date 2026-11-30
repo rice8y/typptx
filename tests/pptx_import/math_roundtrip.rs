@@ -141,3 +141,45 @@ fn middle_delimiters_do_not_consume_ordinary_edge_text() {
         }
     }
 }
+
+fn matrix(m: &MathExpr) -> (&Vec<Vec<MathExpr>>, &Vec<usize>) {
+    match m {
+        MathExpr::Matrix {
+            rows, separators, ..
+        } => (rows, separators),
+        MathExpr::Delimiter { body, .. } => matrix(body),
+        MathExpr::Sequence(items) if items.len() == 1 => matrix(&items[0]),
+        _ => panic!("matrix structure was lost: {m:?}"),
+    }
+}
+
+#[test]
+fn augmented_matrices_recover_cells_rules_and_nested_row_heights() {
+    let mut p = compile(
+        r#"$ mat(mat(a;b),b;c,d, augment: #1) $
+        $ mat(frac(a,b),2,sqrt(x);3,mat(1;2),sum_(i=1)^n i;augment:#(vline:(1,2))) $
+        $ mat(mat(a,b;c,d;augment:#1),e;f,g;augment:#1) $"#,
+    );
+    for _ in 0..2 {
+        let (imported, back, _) = roundtrip(&p);
+        for deck in [&imported, &back] {
+            let runs = equations(deck);
+            assert_eq!(runs.len(), 3);
+            for (run, (columns, rules)) in
+                runs.iter()
+                    .zip([(2, vec![1]), (3, vec![1, 2]), (2, vec![1])])
+            {
+                let (rows, separators) = matrix(run.math.as_ref().unwrap());
+                assert_eq!(rows.len(), 2);
+                assert!(rows.iter().all(|r| r.len() == columns));
+                assert_eq!(*separators, rules);
+            }
+            let (rows, _) = matrix(runs[0].math.as_ref().unwrap());
+            let (nested, _) = matrix(&rows[0][0]);
+            assert_eq!(nested.len(), 2);
+            assert_eq!(typptx::math::plain(&nested[0][0]), "a");
+            assert_eq!(typptx::math::plain(&nested[1][0]), "b");
+        }
+        p = back;
+    }
+}
