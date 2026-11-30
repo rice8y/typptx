@@ -384,7 +384,7 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
                 p.tag_name().name() == "e"
                     && p.parent().is_some_and(|p| p.tag_name().name() == "eqArr")
             });
-            let literal = child(n, "rPr").is_some_and(|p| flag(p, "lit", false));
+            let literal = math_run_properties(n).is_some_and(|p| flag(p, "lit", false));
             let body = if in_array && !literal && text.contains('&') {
                 let mut parts = Vec::new();
                 for (i, part) in text.split('&').enumerate() {
@@ -403,15 +403,23 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
             } else {
                 M::Text(text)
             };
-            let Some(p) = child(n, "rPr") else {
-                return Ok(reader.wrap(n, body));
-            };
+            let p = math_run_properties(n).unwrap_or(n);
+            let normal = flag(p, "nor", false);
+            let drawing = drawing_properties(n).unwrap_or(n);
             let style = property(p, "sty");
             let style = MathStyle {
-                bold: matches!(style, Some("b" | "bi")),
-                italic: style.map(|s| matches!(s, "i" | "bi")),
+                bold: if normal {
+                    attr(drawing, "b").is_some_and(|v| matches!(v, "1" | "true" | "on"))
+                } else {
+                    matches!(style, Some("b" | "bi"))
+                },
+                italic: if normal {
+                    Some(attr(drawing, "i").is_some_and(|v| matches!(v, "1" | "true" | "on")))
+                } else {
+                    style.map(|s| matches!(s, "i" | "bi"))
+                },
                 variant: property(p, "scr").map(str::to_owned),
-                normal: flag(p, "nor", false),
+                normal,
                 fill: None,
             };
             if style == MathStyle::default() {

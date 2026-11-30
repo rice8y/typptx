@@ -356,3 +356,15 @@ fn local_equation_size_and_color_survive_in_both_token_orders() {
         }
     }
 }
+
+#[test]
+fn bold_normal_math_text_keeps_its_word_and_does_not_bolden_neighbors() {
+    let p = compile(r#"$ bold("word") + x $"#);
+    let (imported, back, _) = roundtrip(&p);
+    for p in [&imported, &back] {
+        let ls = leaves(equations(p)[0]);
+        let word = ls.iter().find(|l| l.text == "word").unwrap();
+        assert!(word.bold && word.normal, "{ls:?}");
+        assert!(!ls.iter().find(|l| l.text == "x").unwrap().bold);
+    }
+}

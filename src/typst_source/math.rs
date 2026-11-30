@@ -183,7 +183,15 @@ fn nested(m: &M) -> String {
             )
         }
         M::Styled { body, style } => {
-            let mut out = nested(body);
+            let mut out = if style.normal {
+                if let M::Text(text) = body.as_ref() {
+                    quote(text)
+                } else {
+                    nested(body)
+                }
+            } else {
+                nested(body)
+            };
             if style.normal || style.italic == Some(false) {
                 out = format!("upright({out})");
             }
