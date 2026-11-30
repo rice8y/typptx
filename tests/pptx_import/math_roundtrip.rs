@@ -308,6 +308,24 @@ fn underbrace_annotations_stay_inside_their_operand_and_keep_their_size() {
 }
 
 #[test]
+fn paren_and_shell_groups_compile_back_to_native_group_characters() {
+    let p = compile("$ underparen(a+b) $\n\n$ overparen(c+d) $\n\n$ overshell(x+y) $");
+    let (imported, back, _) = roundtrip(&p);
+    for p in [&imported, &back] {
+        let actual: Vec<_> = equations(p)
+            .iter()
+            .map(|r| {
+                let MathExpr::Group { character, .. } = r.math.as_ref().unwrap() else {
+                    panic!("{:?}", r.math);
+                };
+                character.as_str()
+            })
+            .collect();
+        assert_eq!(actual, ["⏝", "⏜", "⏠"]);
+    }
+}
+
+#[test]
 fn local_equation_size_and_color_survive_in_both_token_orders() {
     let p = compile(
         r#"$ #text(size: 36pt, fill: red)[$a$] + b $

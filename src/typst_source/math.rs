@@ -73,11 +73,18 @@ fn nested(m: &M) -> String {
                 ("⏞" | "⏟", false) => "underbrace",
                 ("⎴" | "⎵", true) => "overbracket",
                 ("⎴" | "⎵", false) => "underbracket",
-                (_, true) => "overset",
-                (_, false) => "underset",
+                ("⏜" | "⏝", true) => "overparen",
+                ("⏜" | "⏝", false) => "underparen",
+                ("⏠", true) => "overshell",
+                _ => "attach",
             };
-            if matches!(name, "overset" | "underset") {
-                format!("{name}({}, {})", quote(character), nested(body))
+            if name == "attach" {
+                format!(
+                    "attach({}, {}: {})",
+                    nested(body),
+                    if *top { "t" } else { "b" },
+                    quote(character)
+                )
             } else {
                 format!("{name}({})", nested(body))
             }
