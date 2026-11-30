@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Read;
 
 fn equations(p: &Presentation) -> Vec<&Run> {
     elements(p)
@@ -181,5 +182,46 @@ fn augmented_matrices_recover_cells_rules_and_nested_row_heights() {
             assert_eq!(typptx::math::plain(&nested[1][0]), "b");
         }
         p = back;
+    }
+}
+
+fn edit_slide(p: &Presentation, edit: impl FnOnce(String) -> String) -> Presentation {
+    let mut input = zip::ZipArchive::new(Cursor::new(pptx::write(p).unwrap())).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut edit = Some(edit);
+    for i in 0..input.len() {
+        let mut file = input.by_index(i).unwrap();
+        let name = file.name().to_owned();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        if name == "ppt/slides/slide1.xml" {
+            bytes = edit.take().unwrap()(String::from_utf8(bytes).unwrap()).into_bytes();
+        }
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    let imported = pptx::read(&output.finish().unwrap().into_inner()).unwrap();
+    assert!(
+        imported.diagnostics.is_empty(),
+        "{:?}",
+        imported.diagnostics
+    );
+    imported
+}
+
+#[test]
+fn visible_augmented_matrix_edits_do_not_have_to_update_hidden_row_copies() {
+    let p = compile("$ mat(mat(a;b),b;c,d;augment:#1) $");
+    let imported = edit_slide(&p, |xml| {
+        assert!(xml.contains(">a</m:t>"));
+        xml.replacen(">a</m:t>", ">z</m:t>", 1)
+    });
+    let (back, _) = compile_import(&imported);
+    for p in [&imported, &back] {
+        let (rows, rules) = matrix(equations(p)[0].math.as_ref().unwrap());
+        assert_eq!(rules, &[1]);
+        assert_eq!(typptx::math::plain(&rows[0][0]), "(z;b)");
     }
 }

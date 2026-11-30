@@ -115,8 +115,9 @@ fn matrix_alignment(n: Node<'_, '_>) -> String {
 
 // The native writer splits augmented matrices at each vertical rule. Its
 // zero-width row copies make every segment use the same row heights. Recover
-// the visible cells only when the hidden copies match the complete row.
-// Unrelated or inconsistent zero-width phantoms remain unsupported.
+// the visible cells when the same hidden row copy occurs in every segment.
+// Edits change visible cells without updating these copies. Unrelated or
+// inconsistent zero-width phantoms must still be reported as unsupported.
 fn augmented_matrix(arguments: &[Node<'_, '_>], depth: usize) -> Result<Option<M>> {
     if arguments.len() < 2 {
         return Ok(None);
@@ -186,13 +187,13 @@ fn augmented_matrix(arguments: &[Node<'_, '_>], depth: usize) -> Result<Option<M
             out.push(m);
         }
     }
-    for (row, copies) in rows.iter().zip(&helpers) {
+    for copies in &helpers {
         if copies.iter().any(Option::is_some) && copies.iter().any(Option::is_none) {
             return Ok(None);
         }
         let mut expected = Vec::new();
-        for cell in row {
-            flatten(cell, &mut expected);
+        if let Some(Some(first)) = copies.first() {
+            flatten(first, &mut expected);
         }
         for copy in copies.iter().flatten() {
             let mut actual = Vec::new();
@@ -506,7 +507,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn augmented_matrix_helpers_must_match_the_visible_row() {
+    fn augmented_matrix_helpers_must_agree_across_segments() {
         let copy = "<phant><phantPr><show val=\"0\"/><zeroWid/></phantPr><e><r><t>a</t></r><r><t>b</t></r></e></phant>";
         let xml = format!(
             "<d><dPr><begChr val=\"\"/><endChr val=\"\"/><sepChr val=\"|\"/></dPr><e><m><mr><e><r><t>a</t></r>{copy}</e></mr></m></e><e><m><mr><e><r><t>b</t></r>{copy}</e></mr></m></e></d>"
