@@ -277,8 +277,9 @@ pub(in crate::lower) fn paragraph(
             let math = crate::math::convert_with_layout(resolved, &layout)?;
             run.text = crate::math::plain(&math);
             run.math = Some(math);
-            if let Some((_, text)) = eq_text.first() {
-                match crate::graphics::brush(&text.fill)? {
+            if let Some((size, fill)) = crate::math::base_style(resolved)? {
+                run.style.size = size * scale;
+                match fill {
                     Brush::Solid { color } => {
                         run.style.color = color;
                         run.style.fill = None;
@@ -286,10 +287,6 @@ pub(in crate::lower) fn paragraph(
                     fill => run.style.fill = Some(fill),
                 }
             }
-            run.style.size = eq_text
-                .iter()
-                .map(|(l, t)| t.size.to_pt() * l.scale())
-                .fold(run.style.size, f64::max);
             let equation_page = &capture.nodes[eq].pages[&page];
             run.source_width = equation_page.layout.map(|(_, b)| b.width / run.style.size);
             for (l, t) in eq_text {

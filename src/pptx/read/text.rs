@@ -388,7 +388,10 @@ fn inline(
                         }
                     }
                 }
-                match math::read(n) {
+                if style.baseline.abs() > 0.001 {
+                    style.size *= 2. / 3.;
+                }
+                match math::read_with_style(n, &style, &ctx.theme) {
                     Ok(m) => {
                         let mut r = run(crate::math::plain(&m), style);
                         r.math = Some(m);

@@ -213,7 +213,19 @@ fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> 
             }
             return nodes;
         }
-        M::Styled { body, style } => return expression(body, run, style, in_array),
+        M::Styled { body, style } => {
+            let mut run = run.clone();
+            if let Some(fill) = &style.fill {
+                match fill {
+                    Brush::Solid { color } => {
+                        run.style.color = *color;
+                        run.style.fill = None;
+                    }
+                    fill => run.style.fill = Some(fill.clone()),
+                }
+            }
+            return expression(body, &run, style, in_array);
+        }
         M::Sized {
             body,
             scale,

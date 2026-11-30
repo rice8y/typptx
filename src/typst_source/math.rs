@@ -1,4 +1,4 @@
-use super::{number, quote};
+use super::{brush, number, quote};
 use crate::ir::MathExpr as M;
 
 pub(super) fn expression(m: &M) -> String {
@@ -188,6 +188,9 @@ pub(super) fn expression(m: &M) -> String {
                     _ => "serif",
                 };
                 out = format!("{func}({out})");
+            }
+            if let Some(fill) = &style.fill {
+                out = format!("std.text(fill: #({}), {out})", brush(fill));
             }
             out
         }

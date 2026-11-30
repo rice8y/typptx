@@ -54,11 +54,37 @@ fn text(c: &Content) -> Option<String> {
 }
 
 pub fn convert(c: &Content) -> Result<M> {
-    convert_inner(&layout::Layout::default(), c, StyleChain::default(), false)
+    convert_root(&layout::Layout::default(), c, StyleChain::default())
 }
 
 pub(crate) fn convert_with_layout(c: &Content, layout: &layout::Layout) -> Result<M> {
-    convert_inner(layout, c, StyleChain::default(), false)
+    convert_root(layout, c, StyleChain::default())
+}
+
+fn convert_root(layout: &layout::Layout, c: &Content, styles: StyleChain) -> Result<M> {
+    if let Some(s) = c.to_packed::<StyledElem>() {
+        return convert_root(layout, &s.child, styles.chain(&s.styles));
+    }
+    if let Some(eq) = c.to_packed::<EquationElem>() {
+        return convert_inner(layout, &eq.body, styles, eq.block.get(styles));
+    }
+    convert_inner(layout, c, styles, false)
+}
+
+pub(crate) fn base_style(c: &Content) -> Result<Option<(f64, crate::ir::Brush)>> {
+    fn resolve(c: &Content, styles: StyleChain) -> Result<Option<(f64, crate::ir::Brush)>> {
+        if let Some(s) = c.to_packed::<StyledElem>() {
+            resolve(&s.child, styles.chain(&s.styles))
+        } else if c.is::<EquationElem>() {
+            Ok(Some((
+                styles.resolve(TextElem::size).to_pt(),
+                crate::graphics::brush(styles.get_ref(TextElem::fill))?,
+            )))
+        } else {
+            Ok(None)
+        }
+    }
+    resolve(c, StyleChain::default())
 }
 
 pub(crate) fn inline(c: &Content) -> bool {
@@ -131,7 +157,30 @@ fn convert_element(
     block: bool,
 ) -> Result<M> {
     if let Some(styled) = c.to_packed::<StyledElem>() {
-        return convert_inner(layout, &styled.child, styles.chain(&styled.styles), block);
+        let inner = styles.chain(&styled.styles);
+        let mut body = convert_inner(layout, &styled.child, inner, block)?;
+        if inner.get_ref(TextElem::fill) != styles.get_ref(TextElem::fill) {
+            body = M::Styled {
+                body: Box::new(body),
+                style: MathStyle {
+                    fill: Some(crate::graphics::brush(inner.get_ref(TextElem::fill))?),
+                    ..Default::default()
+                },
+            };
+        }
+        let before = styles.resolve(TextElem::size).to_pt();
+        let after = inner.resolve(TextElem::size).to_pt();
+        let offset = (styles.resolve(TextElem::baseline).to_pt()
+            - inner.resolve(TextElem::baseline).to_pt())
+            / before;
+        if (before - after).abs() > 1e-6 || offset.abs() > 1e-6 {
+            body = M::Sized {
+                body: Box::new(body),
+                scale: after / before,
+                offset,
+            };
+        }
+        return Ok(body);
     }
     if let Some(eq) = c.to_packed::<EquationElem>() {
         return convert_inner(layout, &eq.body, styles, eq.block.get(styles));
@@ -783,6 +832,7 @@ fn styled_text(text: String, styles: StyleChain, normal: bool) -> Result<M> {
         },
         variant,
         normal,
+        fill: None,
     };
     let body = M::Text(text);
     Ok(if style == MathStyle::default() {

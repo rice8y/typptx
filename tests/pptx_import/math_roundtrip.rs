@@ -225,3 +225,98 @@ fn visible_augmented_matrix_edits_do_not_have_to_update_hidden_row_copies() {
         assert_eq!(typptx::math::plain(&rows[0][0]), "(z;b)");
     }
 }
+
+#[derive(Debug, Clone, PartialEq)]
+struct MathLeaf {
+    text: String,
+    size: f64,
+    baseline: f64,
+    color: [u8; 4],
+    bold: bool,
+    normal: bool,
+}
+
+fn leaves(run: &Run) -> Vec<MathLeaf> {
+    fn visit(m: &MathExpr, mut style: MathLeaf, out: &mut Vec<MathLeaf>) {
+        match m {
+            MathExpr::Text(text) => {
+                style.text = text.clone();
+                out.push(style);
+            }
+            MathExpr::Sequence(items) | MathExpr::Rows(items) => {
+                for m in items {
+                    visit(m, style.clone(), out);
+                }
+            }
+            MathExpr::Styled { body, style: local } => {
+                if let Some(Brush::Solid { color }) = local.fill {
+                    style.color = color;
+                }
+                if local.fill.is_none() || local.bold || local.normal || local.italic.is_some() {
+                    style.bold = local.bold;
+                    style.normal = local.normal;
+                }
+                visit(body, style, out);
+            }
+            MathExpr::Sized {
+                body,
+                scale,
+                offset,
+            } => {
+                style.baseline += style.size * offset;
+                style.size *= scale;
+                visit(body, style, out);
+            }
+            MathExpr::Delimiter { body, .. } | MathExpr::Group { body, .. } => {
+                visit(body, style, out)
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    visit(
+        run.math.as_ref().unwrap(),
+        MathLeaf {
+            text: String::new(),
+            size: run.style.size,
+            baseline: run.style.baseline,
+            color: run.style.color,
+            bold: false,
+            normal: false,
+        },
+        &mut out,
+    );
+    out
+}
+
+#[test]
+fn local_equation_size_and_color_survive_in_both_token_orders() {
+    let p = compile(
+        r#"$ #text(size: 36pt, fill: red)[$a$] + b $
+        $ a + #text(size: 36pt, fill: red)[$b$] $"#,
+    );
+    let (imported, back, _) = roundtrip(&p);
+    for p in [&p, &imported, &back] {
+        for (r, red) in equations(p).iter().zip(["a", "b"]) {
+            for l in leaves(r)
+                .iter()
+                .filter(|l| ["a", "b", "+"].contains(&l.text.as_str()))
+            {
+                let colored = l.text == red;
+                assert!(
+                    (l.size - if colored { 36. } else { 18. }).abs() < 0.01,
+                    "{l:?}"
+                );
+                assert_eq!(
+                    l.color,
+                    if colored {
+                        [255, 65, 54, 255]
+                    } else {
+                        [0, 0, 0, 255]
+                    },
+                    "{l:?}"
+                );
+            }
+        }
+    }
+}

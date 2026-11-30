@@ -1,10 +1,139 @@
 use super::package::{child, children};
-use crate::ir::{MathExpr as M, MathStyle};
+use crate::ir::{Brush, MathExpr as M, MathStyle, TextStyle};
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::Node;
+use std::collections::HashMap;
 
-pub(super) fn read(node: Node<'_, '_>) -> Result<M> {
-    expression(node, 0)
+#[cfg(test)]
+fn read(node: Node<'_, '_>) -> Result<M> {
+    expression(&Reader::default(), node, 0)
+}
+
+pub(super) fn read_with_style(
+    node: Node<'_, '_>,
+    style: &TextStyle,
+    theme: &super::theme::Theme,
+) -> Result<M> {
+    let mut reader = Reader::default();
+    let base = Format {
+        size: style.size,
+        baseline: style.baseline,
+        fill: style
+            .fill
+            .clone()
+            .unwrap_or(Brush::Solid { color: style.color }),
+    };
+    reader.collect(node, &base, theme, 0)?;
+    expression(&reader, node, 0)
+}
+
+#[derive(Clone)]
+struct Format {
+    size: f64,
+    baseline: f64,
+    fill: Brush,
+}
+struct Change {
+    scale: f64,
+    offset: f64,
+    fill: Option<Brush>,
+}
+#[derive(Default)]
+struct Reader {
+    changes: HashMap<roxmltree::NodeId, Change>,
+}
+
+fn drawing_properties<'a, 'i>(n: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    n.children().find(|n| {
+        n.has_tag_name((
+            "http://schemas.openxmlformats.org/drawingml/2006/main",
+            "rPr",
+        ))
+    })
+}
+
+impl Reader {
+    fn collect(
+        &mut self,
+        n: Node<'_, '_>,
+        parent: &Format,
+        theme: &super::theme::Theme,
+        depth: usize,
+    ) -> Result<()> {
+        ensure!(depth < 128, "Office Math nesting exceeds 128 levels");
+        let props = if n.tag_name().name() == "r" {
+            drawing_properties(n)
+        } else {
+            n.children()
+                .filter(|n| n.tag_name().name().ends_with("Pr"))
+                .find_map(|p| child(p, "ctrlPr").and_then(drawing_properties))
+        };
+        let mut current = parent.clone();
+        if let Some(props) = props {
+            if let Some(size) = attr(props, "sz")
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.)
+            {
+                current.size = size / 100.;
+            }
+            if let Some(offset) = attr(props, "baseline")
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+            {
+                current.baseline = offset / 100_000. * current.size;
+                // DrawingML applies its script scaling when baseline is set;
+                // the writer compensates for it in the nominal font size.
+                if offset.abs() > 0. {
+                    current.size *= 2. / 3.;
+                }
+            }
+            if let Some(fill) = theme.brush(props, None) {
+                current.fill = fill;
+            }
+            if child(props, "noFill").is_some() {
+                current.fill = Brush::Solid { color: [0; 4] };
+            }
+        }
+        let scale = current.size / parent.size;
+        let offset = (current.baseline - parent.baseline) / parent.size;
+        let fill = (current.fill != parent.fill).then(|| current.fill.clone());
+        if (scale - 1.).abs() > 1e-6 || offset.abs() > 1e-6 || fill.is_some() {
+            self.changes.insert(
+                n.id(),
+                Change {
+                    scale,
+                    offset,
+                    fill,
+                },
+            );
+        }
+        for child in math_children(n) {
+            self.collect(child, &current, theme, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn wrap(&self, n: Node<'_, '_>, mut value: M) -> M {
+        if let Some(change) = self.changes.get(&n.id()) {
+            if let Some(fill) = &change.fill {
+                value = M::Styled {
+                    body: Box::new(value),
+                    style: MathStyle {
+                        fill: Some(fill.clone()),
+                        ..Default::default()
+                    },
+                };
+            }
+            if (change.scale - 1.).abs() > 1e-6 || change.offset.abs() > 1e-6 {
+                value = M::Sized {
+                    body: Box::new(value),
+                    scale: change.scale,
+                    offset: change.offset,
+                };
+            }
+        }
+        value
+    }
 }
 
 fn attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
@@ -21,10 +150,10 @@ fn flag(node: Node<'_, '_>, name: &str, default: bool) -> bool {
     })
 }
 
-fn sequence(nodes: &[Node<'_, '_>], depth: usize) -> Result<M> {
+fn sequence(reader: &Reader, nodes: &[Node<'_, '_>], depth: usize) -> Result<M> {
     let mut seq = nodes
         .iter()
-        .map(|&n| expression(n, depth + 1))
+        .map(|&n| expression(reader, n, depth + 1))
         .collect::<Result<Vec<_>>>()?;
     Ok(if seq.len() == 1 {
         seq.pop().unwrap()
@@ -99,6 +228,7 @@ fn fence_strut(n: Node<'_, '_>, ascent: bool) -> Option<f64> {
     }
     Some(fence_font_size(r)? * if ascent { STRUT_ASCENT } else { STRUT_DESCENT })
 }
+
 fn math_children<'a, 'i>(n: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
     n.children()
         .filter(|n| n.is_element() && !n.tag_name().name().ends_with("Pr"))
@@ -118,7 +248,11 @@ fn matrix_alignment(n: Node<'_, '_>) -> String {
 // the visible cells when the same hidden row copy occurs in every segment.
 // Edits change visible cells without updating these copies. Unrelated or
 // inconsistent zero-width phantoms must still be reported as unsupported.
-fn augmented_matrix(arguments: &[Node<'_, '_>], depth: usize) -> Result<Option<M>> {
+fn augmented_matrix(
+    reader: &Reader,
+    arguments: &[Node<'_, '_>],
+    depth: usize,
+) -> Result<Option<M>> {
     if arguments.len() < 2 {
         return Ok(None);
     }
@@ -168,10 +302,10 @@ fn augmented_matrix(arguments: &[Node<'_, '_>], depth: usize) -> Result<Option<M
                     && !flag(p, "zeroDesc", false)
                     && let Some(body) = child(last, "e")
                 {
-                    helper = Some(expression(body, depth + 1)?);
+                    helper = Some(expression(reader, body, depth + 1)?);
                     nodes.pop();
                 }
-                rows[i].push(sequence(&nodes, depth + 1)?);
+                rows[i].push(sequence(reader, &nodes, depth + 1)?);
             }
             helpers[i].push(helper);
         }
@@ -211,10 +345,11 @@ fn augmented_matrix(arguments: &[Node<'_, '_>], depth: usize) -> Result<Option<M
     }))
 }
 
-fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
+fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
     ensure!(depth < 128, "Office Math nesting exceeds 128 levels");
     let nested = |name: &str| -> Result<Box<M>> {
         Ok(Box::new(expression(
+            reader,
             child(n, name)
                 .with_context(|| format!("Office Math {} lacks {name}", n.tag_name().name()))?,
             depth + 1,
@@ -222,17 +357,17 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
     };
     let optional = |name: &str| -> Result<Option<Box<M>>> {
         child(n, name)
-            .map(|n| expression(n, depth + 1).map(Box::new))
+            .map(|n| expression(reader, n, depth + 1).map(Box::new))
             .transpose()
     };
     let props = |name: &str| child(n, name).unwrap_or(n);
-    Ok(match n.tag_name().name() {
+    let value = match n.tag_name().name() {
         "oMath" | "oMathPara" | "e" | "num" | "den" | "deg" | "sub" | "sup" | "lim" | "fName" => {
             let nodes = n
                 .children()
                 .filter(|n| n.is_element() && !n.tag_name().name().ends_with("Pr"));
             let seq = nodes
-                .map(|n| expression(n, depth + 1))
+                .map(|n| expression(reader, n, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
             if seq.len() == 1 {
                 seq.into_iter().next().unwrap()
@@ -269,7 +404,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                 M::Text(text)
             };
             let Some(p) = child(n, "rPr") else {
-                return Ok(body);
+                return Ok(reader.wrap(n, body));
             };
             let style = property(p, "sty");
             let style = MathStyle {
@@ -277,6 +412,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                 italic: style.map(|s| matches!(s, "i" | "bi")),
                 variant: property(p, "scr").map(str::to_owned),
                 normal: flag(p, "nor", false),
+                fill: None,
             };
             if style == MathStyle::default() {
                 body
@@ -344,9 +480,9 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
             if property(p, "begChr") == Some("")
                 && property(p, "endChr") == Some("")
                 && property(p, "sepChr").unwrap_or("|") == "|"
-                && let Some(matrix) = augmented_matrix(&arguments, depth + 1)?
+                && let Some(matrix) = augmented_matrix(reader, &arguments, depth + 1)?
             {
-                return Ok(matrix);
+                return Ok(reader.wrap(n, matrix));
             }
             // Recover the dimensional constraint rather than importing the
             // invisible sizing glyphs as user-visible mathematical content.
@@ -364,20 +500,23 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                     )
                     && fence_font_reset(*nodes.last().unwrap(), size)
                 {
-                    return Ok(M::Delimiter {
-                        open,
-                        close,
-                        body: Box::new(sequence(&nodes[..nodes.len() - 3], depth)?),
-                        min_size: Some(crate::ir::MathSize {
-                            ascent: ascent / size,
-                            descent: descent / size,
-                        }),
-                    });
+                    return Ok(reader.wrap(
+                        n,
+                        M::Delimiter {
+                            open,
+                            close,
+                            body: Box::new(sequence(reader, &nodes[..nodes.len() - 3], depth)?),
+                            min_size: Some(crate::ir::MathSize {
+                                ascent: ascent / size,
+                                descent: descent / size,
+                            }),
+                        },
+                    ));
                 }
             }
             let parts = arguments
                 .into_iter()
-                .map(|n| expression(n, depth + 1))
+                .map(|n| expression(reader, n, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
             if parts.len() == 1 {
                 M::Delimiter {
@@ -399,7 +538,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
             let rows = children(n, "mr")
                 .map(|r| {
                     children(r, "e")
-                        .map(|e| expression(e, depth + 1))
+                        .map(|e| expression(reader, e, depth + 1))
                         .collect::<Result<Vec<_>>>()
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -416,7 +555,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
         }
         "eqArr" => M::Rows(
             children(n, "e")
-                .map(|n| expression(n, depth + 1))
+                .map(|n| expression(reader, n, depth + 1))
                 .collect::<Result<_>>()?,
         ),
         "limLow" | "limUpp" => {
@@ -452,7 +591,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                 limits: property(p, "limLoc") == Some("undOvr"),
             };
             if let Some(e) = child(n, "e") {
-                M::Sequence(vec![op, expression(e, depth + 1)?])
+                M::Sequence(vec![op, expression(reader, e, depth + 1)?])
             } else {
                 op
             }
@@ -499,7 +638,8 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
             }
         }
         _ => bail!("unsupported Office Math element: {}", n.tag_name().name()),
-    })
+    };
+    Ok(reader.wrap(n, value))
 }
 
 #[cfg(test)]
