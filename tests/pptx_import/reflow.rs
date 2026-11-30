@@ -491,3 +491,57 @@ fn title_only_slides_use_the_nominal_size_without_additional_scaling() {
         .size;
     assert!((size - 20.).abs() < 0.01, "{size}");
 }
+
+#[test]
+fn animated_prose_contributes_to_shared_body_typography() {
+    let mut p = import(&prose(
+        1,
+        "body",
+        [40., 100., 640., 120.],
+        &para("Long ordinary body text repeated throughout the animated slide."),
+    ));
+    p.slides[0].animation = Some(Animation {
+        source_pages: vec![1, 2],
+        steps: vec![
+            AnimationStep { visible: vec![0] },
+            AnimationStep { visible: vec![0] },
+        ],
+    });
+    let mut emphasis = p.slides[0].clone();
+    emphasis.animation = None;
+    let Element::Text(t) = &mut emphasis.elements[0] else {
+        panic!()
+    };
+    t.paragraphs[0].runs[0].text = "Emphasis".into();
+    t.paragraphs[0].runs[0].style.size = 48.;
+    p.slides.push(emphasis);
+    let b = bundle(&p, typst_source::SlidePackage::Plain);
+    let back = compile_bundle(&b).unwrap();
+    assert!(
+        (containing(&back, "Emphasis").paragraphs[0].runs[0]
+            .style
+            .size
+            - 20.)
+            .abs()
+            < 0.01
+    );
+}
+
+#[test]
+fn fixed_prose_with_background_drawings_contributes_to_body_typography() {
+    let p = compile(&format!(
+        "#place(top + left)[#rect(width: 600pt, height: 450pt, fill: luma(240))]\n{}\n#pagebreak()\n#text(size: 48pt)[Emphasis]",
+        "Ordinary body text stays useful for typography even with a background drawing. ".repeat(4),
+    ));
+    let imported = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    let b = bundle(&imported, typst_source::SlidePackage::Plain);
+    let back = compile_bundle(&b).unwrap();
+    assert!(
+        (containing(&back, "Emphasis").paragraphs[0].runs[0]
+            .style
+            .size
+            - 18.)
+            .abs()
+            < 0.01
+    );
+}

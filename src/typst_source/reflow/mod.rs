@@ -56,14 +56,10 @@ impl Theme {
         let mut colors = Vec::new();
         for s in &p.slides {
             // Fixed chart labels and master footers must not become the body style.
-            if let Ok(plan) = layout::plan(s) {
-                let mut ids = Vec::new();
-                plan.node.text_ids(&mut ids);
-                for (i, is_title) in ids {
-                    let t = layout::text(&s.elements[i]).unwrap();
-                    let target = if is_title { &mut title } else { &mut body };
-                    target.extend(&t.paragraphs);
-                }
+            for (i, is_title) in layout::typography_ids(s) {
+                let t = layout::text(&s.elements[i]).unwrap();
+                let target = if is_title { &mut title } else { &mut body };
+                target.extend(&t.paragraphs);
             }
             for e in s.elements.iter().flat_map(Element::walk) {
                 let paragraphs = match e {
