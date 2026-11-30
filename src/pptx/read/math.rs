@@ -50,7 +50,33 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
             }
         }
         "r" => {
-            let body = M::Text(children(n, "t").filter_map(|n| n.text()).collect());
+            let text: String = children(n, "t").filter_map(|n| n.text()).collect();
+            // Unescaped ampersands in an equation-array row are alignment
+            // points; m:lit marks actual ampersand glyphs. Nested fractions
+            // and other arguments establish their own math scope.
+            let in_array = n.parent().is_some_and(|p| {
+                p.tag_name().name() == "e"
+                    && p.parent().is_some_and(|p| p.tag_name().name() == "eqArr")
+            });
+            let literal = child(n, "rPr").is_some_and(|p| flag(p, "lit", false));
+            let body = if in_array && !literal && text.contains('&') {
+                let mut parts = Vec::new();
+                for (i, part) in text.split('&').enumerate() {
+                    if i > 0 {
+                        parts.push(M::AlignPoint);
+                    }
+                    if !part.is_empty() {
+                        parts.push(M::Text(part.into()));
+                    }
+                }
+                if parts.len() == 1 {
+                    parts.pop().unwrap()
+                } else {
+                    M::Sequence(parts)
+                }
+            } else {
+                M::Text(text)
+            };
             let Some(p) = child(n, "rPr") else {
                 return Ok(body);
             };

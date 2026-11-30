@@ -778,6 +778,38 @@ fn hidden_matrix_cells_and_display_math_survive_import() {
 }
 
 #[test]
+fn equation_array_alignment_and_literal_ampersands_stay_distinct() {
+    let p = compile("$ a &= b \\ c &= d + \"&\" $");
+    let (imported, back, _) = roundtrip(&p);
+    for deck in [&imported, &back] {
+        fn count(m: &MathExpr) -> (usize, usize) {
+            match m {
+                MathExpr::AlignPoint => (1, 0),
+                MathExpr::Text(t) => (0, t.matches('&').count()),
+                MathExpr::Sequence(items) | MathExpr::Rows(items) => items
+                    .iter()
+                    .map(count)
+                    .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
+                MathExpr::Styled { body, .. } => count(body),
+                _ => (0, 0),
+            }
+        }
+        let counts = elements(deck)
+            .into_iter()
+            .filter_map(|e| match e {
+                Element::Text(t) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| &t.paragraphs)
+            .flat_map(|p| &p.runs)
+            .filter_map(|r| r.math.as_ref())
+            .map(count)
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [(2, 1)]);
+    }
+}
+
+#[test]
 fn rectangular_custom_picture_masks_keep_original_media_and_crop() {
     let dir = tempfile::tempdir().unwrap();
     image::RgbaImage::from_pixel(100, 50, image::Rgba([12, 145, 211, 255]))
