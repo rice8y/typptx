@@ -245,7 +245,7 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
                     && !flag(p, "zeroDesc", false),
                 "zero-size Office Math phantoms are unsupported"
             );
-            if flag(p, "show", false) {
+            if flag(p, "show", true) {
                 *nested("e")?
             } else {
                 M::Phantom { body: nested("e")? }
@@ -253,4 +253,23 @@ fn expression(n: Node<'_, '_>, depth: usize) -> Result<M> {
         }
         _ => bail!("unsupported Office Math element: {}", n.tag_name().name()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phantoms_are_visible_unless_explicitly_hidden() {
+        for (show, hidden) in [("", false), ("<show/>", false), ("<show val=\"0\"/>", true)] {
+            let xml = format!("<phant><phantPr>{show}</phantPr><e><r><t>x</t></r></e></phant>");
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let m = read(doc.root_element()).unwrap();
+            if hidden {
+                assert!(matches!(m, M::Phantom { body } if *body == M::Text("x".into())));
+            } else {
+                assert_eq!(m, M::Text("x".into()));
+            }
+        }
+    }
 }

@@ -91,6 +91,12 @@ fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> 
                 show_phantom: Some(m::ShowPhantom {
                     val: Some(enumeration("0")),
                 }),
+                // Typst hide is a paint modifier: its contents keep their
+                // spacing class and metrics in the surrounding equation.
+                transparent: Some(m::Transparent {
+                    val: Some(enumeration("1")),
+                }),
+                control_properties: Some(control(run)),
                 ..Default::default()
             })),
             base: base(child(body)),
