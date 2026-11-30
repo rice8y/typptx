@@ -480,16 +480,8 @@ fn left_right(layout: &layout::Layout, c: &Content, styles: StyleChain, block: b
         if let M::Sequence(ref mut sequence) = body
             && sequence.len() >= 2
         {
-            let fence = |m: &M| {
-                single_text(m)
-                    .filter(|s| {
-                        s.chars().count() == 1
-                            && typst::math::Delimiter::char(s.chars().next().unwrap()).is_ok()
-                    })
-                    .map(str::to_owned)
-            };
-            let open = fence(&sequence[0]);
-            let close = fence(sequence.last().unwrap());
+            let open = single_delimiter(&sequence[0]);
+            let close = single_delimiter(sequence.last().unwrap());
             if open.is_some() || close.is_some() {
                 if close.is_some() {
                     sequence.pop();
@@ -550,18 +542,18 @@ fn left_right(layout: &layout::Layout, c: &Content, styles: StyleChain, block: b
     let mut items = Vec::new();
     collect(layout, &body, styles, block, &mut items)?;
     let edge = |part: &Part| match part {
-        Part::Body(m) => single_text(m).map(str::to_owned),
+        Part::Body(m) => single_delimiter(m),
         _ => None,
     };
-    let (open, close) = if items.len() >= 2
-        && let (Some(open), Some(close)) = (edge(&items[0]), edge(items.last().unwrap()))
-    {
+    let open = items.first().and_then(edge);
+    let close = items.last().and_then(edge);
+    if close.is_some() {
         items.pop();
+    }
+    if open.is_some() {
         items.remove(0);
-        (open, close)
-    } else {
-        (String::new(), String::new())
-    };
+    }
+    let (open, close) = (open.unwrap_or_default(), close.unwrap_or_default());
     let mut separator = None;
     let mut parts = vec![Vec::new()];
     for item in items {
@@ -808,6 +800,14 @@ fn single_text(m: &M) -> Option<&str> {
         M::Styled { body, .. } => single_text(body),
         _ => None,
     }
+}
+fn single_delimiter(m: &M) -> Option<String> {
+    single_text(m)
+        .filter(|s| {
+            s.chars().count() == 1
+                && typst::math::Delimiter::char(s.chars().next().unwrap()).is_ok()
+        })
+        .map(str::to_owned)
 }
 pub fn empty(m: &M) -> bool {
     match m {

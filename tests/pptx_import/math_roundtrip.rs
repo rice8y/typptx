@@ -102,3 +102,42 @@ fn legacy_dimension_controls_do_not_hide_the_equations_color() {
     assert_eq!(runs[0].style.size, 18.);
     assert_eq!(runs[0].style.color, [0, 116, 217, 255]);
 }
+
+#[test]
+fn middle_delimiters_do_not_consume_ordinary_edge_text() {
+    let p = compile(
+        r#"$ lr("hello" mid(|) "world") $
+        $ lr(a mid(|) b) $
+        $ lr(#symbol("(") a mid(|) b) $
+        $ lr(a mid(|) b #symbol(")")) $"#,
+    );
+    let expected = [
+        ("", "", "hello", "world"),
+        ("", "", "a", "b"),
+        ("(", "", "a", "b"),
+        ("", ")", "a", "b"),
+    ];
+    let (imported, back, _) = roundtrip(&p);
+    for deck in [&p, &imported, &back] {
+        let runs = equations(deck);
+        assert_eq!(runs.len(), expected.len());
+        for (run, (left, right, first, second)) in runs.iter().zip(expected) {
+            let MathExpr::DelimitedParts {
+                open,
+                close,
+                separator,
+                parts,
+            } = run.math.as_ref().unwrap()
+            else {
+                panic!("middle delimiter was lost: {:?}", run.math);
+            };
+            assert_eq!(
+                (open.as_str(), close.as_str(), separator.as_str()),
+                (left, right, "|")
+            );
+            assert_eq!(parts.len(), 2);
+            assert_eq!(typptx::math::plain(&parts[0]).trim(), first);
+            assert_eq!(typptx::math::plain(&parts[1]).trim(), second);
+        }
+    }
+}
