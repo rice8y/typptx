@@ -208,6 +208,9 @@ pub struct MathStyle {
     pub italic: Option<bool>,
     pub variant: Option<String>,
     pub normal: bool,
+    /// Local equation paint, independent of the surrounding text run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<Brush>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

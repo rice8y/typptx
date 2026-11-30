@@ -386,6 +386,14 @@ pub(super) fn decorated_run(run: &Run, args: Vec<String>) -> String {
             _ => body,
         };
     }
+    if run.math.is_some() {
+        // Equation's built-in show rule overrides ordinary text(font: ...).
+        // Scope the math font to this run, with an installed math-font fallback.
+        body = format!(
+            "#context [#show math.equation: set text(font: ({}, \"New Computer Modern Math\"));{body}]",
+            quote(&s.font)
+        );
+    }
     if !args.is_empty() {
         body = format!("#text({})[{body}]", args.join(", "));
     }

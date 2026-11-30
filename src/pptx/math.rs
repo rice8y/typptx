@@ -170,9 +170,14 @@ fn fence_run_properties(size: f64) -> a::RunProperties {
 }
 
 fn fence_control(run: &Run) -> Box<m::ControlProperties> {
+    let mut properties = fence_run_properties(run.style.size);
+    // Delimiter controls carry the visible fence color as well as its base
+    // size. Keep script/baseline formatting out of the metric helpers.
+    properties.run_properties_choice1 =
+        super::text::run_properties(&math_run(run), None).run_properties_choice1;
     Box::new(m::ControlProperties {
         control_properties_choice: Some(m::ControlPropertiesChoice::DrawingRunProperties(
-            Box::new(fence_run_properties(run.style.size)),
+            Box::new(properties),
         )),
     })
 }
@@ -208,7 +213,19 @@ fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> 
             }
             return nodes;
         }
-        M::Styled { body, style } => return expression(body, run, style, in_array),
+        M::Styled { body, style } => {
+            let mut run = run.clone();
+            if let Some(fill) = &style.fill {
+                match fill {
+                    Brush::Solid { color } => {
+                        run.style.color = *color;
+                        run.style.fill = None;
+                    }
+                    fill => run.style.fill = Some(fill.clone()),
+                }
+            }
+            return expression(body, &run, style, in_array);
+        }
         M::Sized {
             body,
             scale,
