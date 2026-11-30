@@ -360,16 +360,36 @@ fn inline(
                 descendant(node, "oMathPara").or_else(|| descendant(node, "oMath"))
             };
             if let Some(n) = math_node {
+                let mut style = base.clone();
+                style.font = "Cambria Math".into();
+                let drawing_properties = || {
+                    n.descendants().filter(|n| {
+                        n.has_tag_name((
+                            "http://schemas.openxmlformats.org/drawingml/2006/main",
+                            "rPr",
+                        ))
+                    })
+                };
+                if let Some(props) = drawing_properties().next() {
+                    apply_style(ctx, &mut style, props);
+                    // Older dimension-only controls have no paint.
+                    // Recover the equation's paint from its content
+                    // without adopting a sizing glyph's font size.
+                    if ctx.theme.brush(props, None).is_none()
+                        && let Some(paint) =
+                            drawing_properties().find_map(|p| ctx.theme.brush(p, None))
+                    {
+                        match paint {
+                            Brush::Solid { color } => {
+                                style.color = color;
+                                style.fill = None;
+                            }
+                            fill => style.fill = Some(fill),
+                        }
+                    }
+                }
                 match math::read(n) {
                     Ok(m) => {
-                        let mut style = base.clone();
-                        if let Some(props) = descendant(n, "rPr").filter(|n| {
-                            n.tag_name()
-                                .namespace()
-                                .is_some_and(|s| s.contains("drawingml"))
-                        }) {
-                            apply_style(ctx, &mut style, props);
-                        }
                         let mut r = run(crate::math::plain(&m), style);
                         r.math = Some(m);
                         r.math_inline = n.tag_name().name() != "oMathPara";

@@ -68,3 +68,37 @@ fn empty_sized_fences_keep_their_constraints() {
         }
     }
 }
+
+#[test]
+fn colored_inline_matrices_keep_their_own_paint() {
+    let p = compile(
+        r#"Black #text(fill: blue)[$mat(a,b;c,d)$] black.
+        Black #text(fill: red)[$mat(frac(a,b),c;d,e)$] black."#,
+    );
+    let colors: Vec<_> = equations(&p).iter().map(|r| r.style.color).collect();
+    assert_eq!(colors.len(), 2);
+    assert!(colors.iter().all(|c| *c != [0, 0, 0, 255]));
+    let (imported, back, _) = roundtrip(&p);
+    for deck in [&imported, &back] {
+        assert_eq!(
+            equations(deck)
+                .iter()
+                .map(|r| r.style.color)
+                .collect::<Vec<_>>(),
+            colors
+        );
+    }
+}
+
+#[test]
+fn legacy_dimension_controls_do_not_hide_the_equations_color() {
+    let math = r#"<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+        <m:oMath><m:d><m:dPr><m:ctrlPr><a:rPr sz="1800"><a:latin typeface="Cambria Math"/></a:rPr></m:ctrlPr></m:dPr>
+        <m:e><m:r><m:rPr><m:sty m:val="i"/></m:rPr><a:rPr sz="1800"><a:solidFill><a:srgbClr val="0074D9"/></a:solidFill></a:rPr><m:t>x</m:t></m:r></m:e></m:d></m:oMath></a14:m>"#;
+    let xml = shape("replace").replace("<a:r><a:t>replace</a:t></a:r>", math);
+    let p = pptx::read(&fixture(&xml, vec![])).unwrap();
+    let runs = equations(&p);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].style.size, 18.);
+    assert_eq!(runs[0].style.color, [0, 116, 217, 255]);
+}
