@@ -368,3 +368,77 @@ fn bold_normal_math_text_keeps_its_word_and_does_not_bolden_neighbors() {
         assert!(!ls.iter().find(|l| l.text == "x").unwrap().bold);
     }
 }
+
+#[test]
+fn imported_math_uses_its_declared_font_in_the_compiled_document() {
+    use typst::{World, layout::FrameItem};
+    use write_fonts::{
+        FontBuilder,
+        from_obj::ToOwnedTable,
+        read::{FontRef, TableProvider},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.typ");
+    fs::write(&path, "$x$").unwrap();
+    let world = CompilerWorld::new(&path, None, &[], &[]).unwrap();
+    let index = world
+        .book()
+        .select("new computer modern math", Default::default())
+        .unwrap();
+    let font = world.font(index).unwrap();
+    // A unique family distinguishes the requested font from Typst's automatic
+    // equation fallback without requiring an Office installation on CI.
+    let alias = "Roundtrip Test Math";
+    let parsed = FontRef::new(font.data().as_slice()).unwrap();
+    let mut names: write_fonts::tables::name::Name = parsed.name().unwrap().to_owned_table();
+    for n in &mut names.name_record {
+        if [1, 3, 4, 6, 16, 21].contains(&n.name_id.to_u16()) {
+            n.string = alias.to_owned().into();
+        }
+    }
+    let mut builder = FontBuilder::new();
+    builder.add_table(&names).unwrap();
+    builder.copy_missing_tables(parsed);
+    let font_dir = dir.path().join("assets/fonts");
+    fs::create_dir_all(&font_dir).unwrap();
+    fs::write(font_dir.join("custom.otf"), builder.build()).unwrap();
+
+    let mut p = pptx::read(&pptx::write(&compile("$x+y$")).unwrap()).unwrap();
+    for e in &mut p.slides[0].elements {
+        if let Element::Text(t) = e {
+            for r in t.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+                if r.math.is_some() {
+                    r.style.font = alias.into();
+                }
+            }
+        }
+    }
+    let bundle = typst_source::write_with_options(
+        &p,
+        "assets",
+        &typst_source::Options {
+            slide_package: typst_source::SlidePackage::Plain,
+            layout: typst_source::LayoutMode::Fixed,
+        },
+    )
+    .unwrap();
+    for a in &bundle.assets {
+        let path = dir.path().join(&a.path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, &a.bytes).unwrap();
+    }
+    fs::write(&path, &bundle.source).unwrap();
+    let world = CompilerWorld::new(&path, None, &[font_dir], &[]).unwrap();
+    let doc = world.compile().unwrap().0;
+    fn font_of_x(frame: &typst::layout::Frame) -> Option<String> {
+        frame.items().find_map(|(_, item)| match item {
+            FrameItem::Text(t) if t.text.contains(['x', '𝑥']) => {
+                Some(t.font.info().family.clone())
+            }
+            FrameItem::Group(g) => font_of_x(&g.frame),
+            _ => None,
+        })
+    }
+    assert_eq!(font_of_x(&doc.pages()[0].frame).as_deref(), Some(alias));
+}
