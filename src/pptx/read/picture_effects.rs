@@ -38,6 +38,9 @@ pub(super) fn apply(
                     amount.is_finite() && amount >= 0.,
                     "invalid picture opacity"
                 );
+                // PowerPoint caps the multiplier at 100%, including pictures
+                // whose original pixels are already partially transparent.
+                let amount = amount.min(1.);
                 if amount != 1. {
                     effects.push(Effect::Alpha(amount));
                 }

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 #[derive(Clone)]
 pub(super) struct Theme {
     pub xml: String,
+    /// Part that declares the effective format scheme and its image relationships.
+    pub part: String,
     pub colors: BTreeMap<String, [u8; 4]>,
     pub map: BTreeMap<String, String>,
     pub major: String,
@@ -16,6 +18,7 @@ impl Default for Theme {
     fn default() -> Self {
         Self {
             xml: String::new(),
+            part: String::new(),
             colors: [
                 ("dk1", [0, 0, 0, 255]),
                 ("lt1", [255, 255, 255, 255]),
@@ -49,19 +52,36 @@ impl Default for Theme {
 }
 
 impl Theme {
-    pub fn read(xml: String) -> anyhow::Result<Self> {
+    pub fn read(package: &Package, path: &str) -> anyhow::Result<Self> {
         let mut theme = Self::default();
+        theme.overlay(package.xml(path)?, path)?;
+        Ok(theme)
+    }
+
+    pub fn apply_override(
+        &mut self,
+        package: &Package,
+        rels: &Relationships,
+    ) -> anyhow::Result<()> {
+        if let Some(path) = related(rels, "themeOverride") {
+            self.overlay(package.xml(&path)?, &path)?;
+        }
+        Ok(())
+    }
+
+    fn overlay(&mut self, xml: String, part: &str) -> anyhow::Result<()> {
         let doc = parse(&xml)?;
         if let Some(scheme) = descendant(doc.root_element(), "clrScheme") {
+            self.colors = Self::default().colors;
             for entry in scheme.children().filter(|n| supported_element(*n)) {
-                if let Some(color) = theme.color(entry, None) {
-                    theme.colors.insert(entry.tag_name().name().into(), color);
+                if let Some(color) = self.color(entry, None) {
+                    self.colors.insert(entry.tag_name().name().into(), color);
                 }
             }
         }
         for (name, slot) in [
-            ("majorFont", &mut theme.major),
-            ("minorFont", &mut theme.minor),
+            ("majorFont", &mut self.major),
+            ("minorFont", &mut self.minor),
         ] {
             if let Some(font) = descendant(doc.root_element(), name)
                 .and_then(|n| child(n, "latin"))
@@ -71,8 +91,13 @@ impl Theme {
                 *slot = font.into();
             }
         }
-        theme.xml = xml;
-        Ok(theme)
+        // A color/font-only override must keep the inherited format scheme,
+        // including the base part used to resolve its image relationships.
+        if descendant(doc.root_element(), "fmtScheme").is_some() {
+            self.xml = xml;
+            self.part = part.into();
+        }
+        Ok(())
     }
 
     pub fn apply_map(&mut self, node: Option<Node<'_, '_>>) {

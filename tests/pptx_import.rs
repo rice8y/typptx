@@ -32,6 +32,9 @@ mod animations;
 #[path = "pptx_import/tables.rs"]
 mod tables;
 
+#[path = "pptx_import/image_theme.rs"]
+mod image_theme;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");
