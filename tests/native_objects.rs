@@ -972,7 +972,8 @@ fn matrices_vectors_and_cases_keep_editable_cells_and_delimiters() {
             );
         }
     }
-    for (tag, value) in [("begChr", "["), ("mcJc", "right"), ("endChr", "")] {
+    assert!(!s.contains("<m:mcJc"));
+    for (tag, value) in [("begChr", "["), ("endChr", "")] {
         assert_math_property(&d, tag, value);
     }
 }

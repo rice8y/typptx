@@ -534,9 +534,7 @@ fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> 
                 base: parts,
             }))
         }
-        M::Matrix {
-            rows, alignment, ..
-        } => Node::Matrix(Box::new(m::Matrix {
+        M::Matrix { rows, .. } => Node::Matrix(Box::new(m::Matrix {
             matrix_properties: Some(Box::new(m::MatrixProperties {
                 matrix_columns: Some(m::MatrixColumns {
                     matrix_column: vec![m::MatrixColumn {
@@ -544,9 +542,8 @@ fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> 
                             matrix_column_count: Some(m::MatrixColumnCount {
                                 val: rows.iter().map(Vec::len).max().unwrap_or(1) as i64,
                             }),
-                            matrix_column_justification: Some(m::MatrixColumnJustification {
-                                val: enumeration(alignment),
-                            }),
+                            // MS-ODRAWXML 2.2.5 forbids mcJc in DrawingML math.
+                            matrix_column_justification: None,
                         })),
                     }],
                 }),

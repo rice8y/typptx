@@ -223,7 +223,11 @@ fn nested(m: &M) -> String {
             sup,
             limits,
         } => scripts(
-            format!("op({}, limits: #{limits})", quote(character)),
+            if *limits {
+                format!("limits({}, inline: #true)", delimiter(character))
+            } else {
+                format!("scripts({})", delimiter(character))
+            },
             sub,
             sup,
         ),
@@ -261,10 +265,10 @@ fn nested(m: &M) -> String {
                 );
             }
             if *horizontal {
-                out = format!("cancel({out}, angle: #(0deg))");
+                out = format!("cancel({out}, angle: #(90deg))");
             }
             if *vertical {
-                out = format!("cancel({out}, angle: #(90deg))");
+                out = format!("cancel({out}, angle: #(0deg))");
             }
             out
         }

@@ -11,6 +11,9 @@ mod reflow;
 #[path = "pptx_import/math_roundtrip.rs"]
 mod math_roundtrip;
 
+#[path = "pptx_import/math_defaults.rs"]
+mod math_defaults;
+
 #[path = "pptx_import/package.rs"]
 mod package;
 

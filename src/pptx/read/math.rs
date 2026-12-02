@@ -467,7 +467,7 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
         },
         "bar" => M::Bar {
             body: nested("e")?,
-            top: property(props("barPr"), "pos") != Some("bot"),
+            top: property(props("barPr"), "pos") == Some("top"),
         },
         "acc" => M::Accent {
             body: nested("e")?,
@@ -596,7 +596,7 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
                 } else {
                     optional("sup")?
                 },
-                limits: property(p, "limLoc") == Some("undOvr"),
+                limits: nary_limits(n, p),
             };
             if let Some(e) = child(n, "e") {
                 M::Sequence(vec![op, expression(reader, e, depth + 1)?])
@@ -648,6 +648,20 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
         _ => bail!("unsupported Office Math element: {}", n.tag_name().name()),
     };
     Ok(reader.wrap(n, value))
+}
+
+fn nary_limits(nary: Node<'_, '_>, properties: Node<'_, '_>) -> bool {
+    if let Some(location) = child(properties, "limLoc") {
+        return attr(location, "val").unwrap_or("undOvr") == "undOvr";
+    }
+    let integral = matches!(
+        property(properties, "chr").unwrap_or("∫"),
+        "∫" | "∬" | "∭" | "∮" | "∯" | "∰"
+    );
+    let display = nary
+        .ancestors()
+        .any(|node| node.tag_name().name() == "oMathPara");
+    display && !integral
 }
 
 #[cfg(test)]
