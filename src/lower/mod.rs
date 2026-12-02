@@ -123,6 +123,7 @@ fn convert_document(
         slides: Vec::new(),
         diagnostics: Vec::new(),
         fonts: Vec::new(),
+        math_settings: crate::math::metadata::settings(document)?,
     };
     for (page_idx, page) in document.pages().iter().enumerate() {
         let leaves = &capture.pages[page_idx];

@@ -411,10 +411,7 @@ fn vertical_augmentation_has_editable_segments_and_stretching_separators() {
             }
         }
     }
-    assert!(
-        doc.descendants()
-            .any(|n| n.has_tag_name((MATH, "mcJc")) && n.attribute((MATH, "val")) == Some("right"))
-    );
+    assert!(!doc.descendants().any(|n| n.has_tag_name((MATH, "mcJc"))));
     assert!(
         doc.descendants()
             .any(|n| n.has_tag_name((MATH, "begChr")) && n.attribute((MATH, "val")) == Some("["))

@@ -632,24 +632,19 @@ pub(super) fn paragraphs(
     };
     for run in &p.runs {
         if let Some(expr) = &run.math {
-            let equation = super::math::equation(expr, run);
-            let math = if p.runs.len() == 1 && !run.math_inline {
-                // PowerPoint centers a lone equation unless its OMML
-                // paragraph explicitly carries the source alignment.
-                use ooxmlsdk::schemas::m;
-                a14::TextMathChoice::Paragraph(Box::new(m::Paragraph {
-                    xmlns: equation.xmlns.clone(),
-                    paragraph_properties: Some(Box::new(m::ParagraphProperties {
-                        justification: Some(m::Justification {
-                            val: enumeration(match p.alignment.as_str() {
-                                "ctr" => "center",
-                                "r" => "right",
-                                _ => "left",
-                            }),
-                        }),
-                    })),
-                    paragraph_choice: vec![m::ParagraphChoice::OfficeMath(equation)],
-                }))
+            let math = if !run.math_inline {
+                let justification = run
+                    .math_justification
+                    .unwrap_or(match p.alignment.as_str() {
+                        "ctr" => MathJustification::Center,
+                        "r" => MathJustification::Right,
+                        _ => MathJustification::Left,
+                    });
+                a14::TextMathChoice::Paragraph(Box::new(super::math::paragraph(
+                    expr,
+                    run,
+                    justification,
+                )))
             } else {
                 if p.runs.len() == 1 {
                     // A lone oMath is promoted to display math by PowerPoint,
@@ -661,7 +656,7 @@ pub(super) fn paragraphs(
                             text: "\u{200b}".into(),
                         })));
                 }
-                a14::TextMathChoice::OfficeMath(equation)
+                a14::TextMathChoice::OfficeMath(super::math::equation(expr, run))
             };
             out.paragraph_choice
                 .push(a::ParagraphChoice::TextMath(a14::TextMath {

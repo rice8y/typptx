@@ -4,6 +4,35 @@ use anyhow::{Context, Result, bail, ensure};
 use roxmltree::Node;
 use std::collections::HashMap;
 
+pub(super) fn settings(root: Node<'_, '_>) -> Result<Option<crate::ir::MathSettings>> {
+    let Some(ext) = child(root, "extLst").and_then(|list| {
+        children(list, "ext")
+            .find(|ext| ext.attribute("uri") == Some(crate::pptx::math::SETTINGS_URI))
+    }) else {
+        return Ok(None);
+    };
+    let Some(properties) = child(ext, "m").and_then(|m| child(m, "mathPr")) else {
+        return Ok(None);
+    };
+    let settings = crate::ir::MathSettings {
+        break_binary: property(properties, "brkBin").unwrap_or("before").parse()?,
+        break_subtraction: property(properties, "brkBinSub").unwrap_or("--").parse()?,
+    };
+    Ok(Some(settings))
+}
+
+pub(super) fn justification(paragraph: Node<'_, '_>) -> Result<crate::ir::MathJustification> {
+    // DrawingML uses the first jc for all math in the containing text paragraph.
+    let first = paragraph
+        .descendants()
+        .filter(|node| node.tag_name().name() == "oMathPara")
+        .find_map(|node| child(node, "oMathParaPr").and_then(|props| child(props, "jc")));
+    first
+        .and_then(|node| attr(node, "val"))
+        .unwrap_or("centerGroup")
+        .parse()
+}
+
 #[cfg(test)]
 fn read(node: Node<'_, '_>) -> Result<M> {
     expression(&Reader::default(), node, 0)
@@ -362,7 +391,17 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
     };
     let props = |name: &str| child(n, name).unwrap_or(n);
     let value = match n.tag_name().name() {
-        "oMath" | "oMathPara" | "e" | "num" | "den" | "deg" | "sub" | "sup" | "lim" | "fName" => {
+        "oMathPara" => {
+            let mut equations = children(n, "oMath")
+                .map(|n| expression(reader, n, depth + 1))
+                .collect::<Result<Vec<_>>>()?;
+            if equations.len() == 1 {
+                equations.pop().unwrap()
+            } else {
+                M::Equations(equations)
+            }
+        }
+        "oMath" | "e" | "num" | "den" | "deg" | "sub" | "sup" | "lim" | "fName" => {
             let nodes = n
                 .children()
                 .filter(|n| n.is_element() && !n.tag_name().name().ends_with("Pr"));
@@ -467,7 +506,7 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
         },
         "bar" => M::Bar {
             body: nested("e")?,
-            top: property(props("barPr"), "pos") != Some("bot"),
+            top: property(props("barPr"), "pos") == Some("top"),
         },
         "acc" => M::Accent {
             body: nested("e")?,
@@ -596,7 +635,7 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
                 } else {
                     optional("sup")?
                 },
-                limits: property(p, "limLoc") == Some("undOvr"),
+                limits: nary_limits(n, p),
             };
             if let Some(e) = child(n, "e") {
                 M::Sequence(vec![op, expression(reader, e, depth + 1)?])
@@ -647,7 +686,52 @@ fn expression(reader: &Reader, n: Node<'_, '_>, depth: usize) -> Result<M> {
         }
         _ => bail!("unsupported Office Math element: {}", n.tag_name().name()),
     };
-    Ok(reader.wrap(n, value))
+    manual_break(n, reader.wrap(n, value))
+}
+
+fn nary_limits(nary: Node<'_, '_>, properties: Node<'_, '_>) -> bool {
+    if let Some(location) = child(properties, "limLoc") {
+        return attr(location, "val").unwrap_or("undOvr") == "undOvr";
+    }
+    let integral = matches!(
+        property(properties, "chr").unwrap_or("∫"),
+        "∫" | "∬" | "∭" | "∮" | "∯" | "∰"
+    );
+    let display = nary
+        .ancestors()
+        .any(|node| node.tag_name().name() == "oMathPara");
+    display && !integral
+}
+
+fn manual_break(n: Node<'_, '_>, value: M) -> Result<M> {
+    use crate::ir::MathBreakTarget;
+    let mut target = MathBreakTarget::Run;
+    let brk = match n.tag_name().name() {
+        "r" => math_run_properties(n).and_then(|p| child(p, "brk")),
+        "box" => child(n, "boxPr").and_then(|p| {
+            target = MathBreakTarget::Box {
+                operator_emulator: flag(p, "opEmu", false),
+            };
+            child(p, "brk")
+        }),
+        _ => None,
+    };
+    if let Some(brk) = brk {
+        let align_at = attr(brk, "alnAt")
+            .map(|v| {
+                v.trim()
+                    .parse::<std::num::NonZeroU8>()
+                    .context("invalid math break alignment")
+            })
+            .transpose()?;
+        Ok(M::Break {
+            body: Box::new(value),
+            align_at,
+            target,
+        })
+    } else {
+        Ok(value)
+    }
 }
 
 #[cfg(test)]

@@ -212,6 +212,7 @@ mod tests {
             schema_version: 19,
             diagnostics: vec![],
             fonts: vec![],
+            math_settings: None,
             slides: elements
                 .into_iter()
                 .map(|elements| Slide {

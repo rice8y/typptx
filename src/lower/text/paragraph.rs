@@ -154,6 +154,7 @@ pub(in crate::lower) fn paragraph(
             hyperlink,
             math: None,
             math_inline: false,
+            math_justification: None,
             advances: Vec::new(),
             source_line: baselines.len() - 1,
             source_width: Some(text.width().to_pt() * scale / (font_size * scale)),
@@ -277,6 +278,7 @@ pub(in crate::lower) fn paragraph(
             let math = crate::math::convert_with_layout(resolved, &layout)?;
             run.text = crate::math::plain(&math);
             run.math = Some(math);
+            run.math_justification = crate::math::metadata::justification(resolved)?;
             if let Some((size, fill)) = crate::math::base_style(resolved)? {
                 run.style.size = size * scale;
                 match fill {

@@ -37,6 +37,11 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
     );
     let mut doc = PresentationDocument::create(PresentationDocumentType::Presentation);
     let part = doc.add_new_part_auto_id::<PresentationPart>()?;
+    if let Some(settings) = presentation.math_settings {
+        use ooxmlsdk::parts::presentation_properties_part::PresentationPropertiesPart;
+        let properties = part.add_new_part_auto_id::<_, PresentationPropertiesPart>(&mut doc)?;
+        properties.set_root_element(&mut doc, super::math::document_properties(settings)?)?;
+    }
     let slide_parts = (0..presentation.slides.len())
         .map(|_| part.add_new_part_auto_id::<_, SlidePart>(&mut doc))
         .collect::<std::result::Result<Vec<_>, _>>()?;
