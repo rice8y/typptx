@@ -3,6 +3,8 @@ use crate::ir::*;
 use anyhow::{Context as _, Result, ensure};
 use roxmltree::Node;
 
+mod styles;
+
 pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> Result<Table> {
     let grid = child(node, "tblGrid").context("table has no column grid")?;
     let columns: Vec<_> = children(grid, "gridCol")
@@ -55,9 +57,12 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
     } else {
         Some(parse(&styles_xml)?)
     };
-    let style = style_id.and_then(|id| {
-        styles_doc.as_ref().and_then(|doc| {
-            children(doc.root_element(), "tblStyle").find(|n| n.attribute("styleId") == Some(id))
+    let style = props.and_then(|p| child(p, "tableStyle")).or_else(|| {
+        style_id.and_then(|id| {
+            styles_doc.as_ref().and_then(|doc| {
+                children(doc.root_element(), "tblStyle")
+                    .find(|n| n.attribute("styleId") == Some(id))
+            })
         })
     });
     if style_id.is_some() && style.is_none() {
@@ -86,56 +91,9 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 rs > 0 && cs > 0 && r + rs <= rows.len() && c + cs <= columns,
                 "table merge is outside the grid"
             );
-            let mut style_layers = Vec::new();
-            if let Some(style) = style {
-                if let Some(n) = child(style, "wholeTbl") {
-                    style_layers.push(n);
-                }
-                if let Some(props) = props {
-                    for (enabled, index, a, b) in [
-                        (
-                            boolean(props, "bandRow", false),
-                            r.saturating_sub(usize::from(boolean(props, "firstRow", false))),
-                            "band1H",
-                            "band2H",
-                        ),
-                        (
-                            boolean(props, "bandCol", false),
-                            c.saturating_sub(usize::from(boolean(props, "firstCol", false))),
-                            "band1V",
-                            "band2V",
-                        ),
-                    ] {
-                        if enabled && let Some(n) = child(style, if index % 2 == 0 { a } else { b })
-                        {
-                            style_layers.push(n);
-                        }
-                    }
-                    for (flag, condition) in [
-                        ("firstCol", c == 0),
-                        ("lastCol", c + cs == columns),
-                        ("firstRow", r == 0),
-                        ("lastRow", r + rs == rows.len()),
-                    ] {
-                        if condition
-                            && boolean(props, flag, false)
-                            && let Some(n) = child(style, flag)
-                        {
-                            style_layers.push(n);
-                        }
-                    }
-                    for (corner, condition) in [
-                        ("nwCell", r == 0 && c == 0),
-                        ("neCell", r == 0 && c + cs == columns),
-                        ("swCell", r + rs == rows.len() && c == 0),
-                        ("seCell", r + rs == rows.len() && c + cs == columns),
-                    ] {
-                        if condition && let Some(n) = child(style, corner) {
-                            style_layers.push(n);
-                        }
-                    }
-                }
-            }
+            let style_layers = style.map_or_else(Vec::new, |style| {
+                styles::layers(style, props, [r, c], [rs, cs], [rows.len(), columns])
+            });
             let mut fill = None;
             let mut effect_layers: Vec<_> = style_layers
                 .iter()
@@ -144,21 +102,21 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
             effect_layers.extend(child(*cell, "tcPr"));
             ctx.check_property_effects(&effect_layers);
             let mut base = text::base_style(ctx);
+            let mut font_defaults = None;
             let mut borders: [Option<Option<Stroke>>; 4] = [None, None, None, None];
             for layer in style_layers {
                 if let Some(tx) = child(layer, "tcTxStyle") {
-                    if tx.attribute("b").is_some() {
-                        base.bold = boolean(tx, "b", false);
-                    }
-                    if tx.attribute("i").is_some() {
-                        base.italic = boolean(tx, "i", false);
-                    }
+                    styles::toggle(tx, "b", &mut base.bold);
+                    styles::toggle(tx, "i", &mut base.italic);
                     if let Some(font) = child(tx, "fontRef") {
-                        base.font = if font.attribute("idx") == Some("major") {
-                            ctx.theme.major.clone()
-                        } else {
-                            ctx.theme.minor.clone()
-                        };
+                        match font.attribute("idx") {
+                            Some("major") => base.font = ctx.theme.major.clone(),
+                            Some("minor") => base.font = ctx.theme.minor.clone(),
+                            _ => {}
+                        }
+                        font_defaults = None;
+                    } else if let Some(font) = child(tx, "font") {
+                        font_defaults = Some(font);
                     }
                     if let Some(color) = ctx.theme.color(tx, None) {
                         base.color = color;
@@ -253,7 +211,14 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 .and_then(|b| child(b, "bodyPr"))
                 .is_none_or(|p| p.attribute("wrap") != Some("none"));
             let paragraphs = body
-                .map(|b| text::paragraphs(ctx, b, &[], Some(base)))
+                .map(|b| {
+                    text::paragraphs(
+                        ctx,
+                        b,
+                        &font_defaults.into_iter().collect::<Vec<_>>(),
+                        Some(base),
+                    )
+                })
                 .transpose()?
                 .unwrap_or_default();
             // DrawingML tr@h is a minimum. Even an empty paragraph occupies
