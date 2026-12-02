@@ -197,6 +197,43 @@ fn discarded_package_items_are_ignored() {
 }
 
 #[test]
+fn omitted_slide_size_uses_the_office_default() {
+    let original = parts();
+    let expected = read(&original).unwrap();
+    for replacement in ["", "<p:sldSz cx=\"0\" cy=\"6858000\"/>", "<p:sldSz/>"] {
+        let mut parts = original.clone();
+        let xml = &mut parts
+            .iter_mut()
+            .find(|(n, _)| n == "ppt/presentation.xml")
+            .unwrap()
+            .1;
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let range = doc
+            .descendants()
+            .find(|n| n.tag_name().name() == "sldSz")
+            .unwrap()
+            .range();
+        xml.replace_range(range, replacement);
+        if replacement.is_empty() {
+            let p = read(&parts).unwrap();
+            assert_eq!(
+                serde_json::to_value(&p).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+            assert_eq!((p.slides[0].width, p.slides[0].height), (720., 540.));
+            assert_contents(&pptx::read(&pptx::write(&p).unwrap()).unwrap());
+        } else {
+            assert!(
+                read(&parts)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("invalid slide dimensions")
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_part_names_and_internal_targets_are_rejected() {
     for name in [
         "/outside.xml",

@@ -34,9 +34,14 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         "package is not a PowerPoint presentation"
     );
     let rels = package.relationships(&path)?;
-    let size = child(doc.root_element(), "sldSz").context("presentation has no slide size")?;
-    let width = number(size, "cx", 0.) / 12700.;
-    let height = number(size, "cy", 0.) / 12700.;
+    let (width, height) = child(doc.root_element(), "sldSz")
+        .map(|size| {
+            (
+                number(size, "cx", 0.) / 12700.,
+                number(size, "cy", 0.) / 12700.,
+            )
+        })
+        .unwrap_or((720., 540.));
     ensure!(
         width > 0. && height > 0. && width < 100_000. && height < 100_000.,
         "invalid slide dimensions"
