@@ -337,10 +337,15 @@ fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
         ));
     }
     if s.letter_spacing != 0. {
-        args.push(format!(
-            "tracking: {}pt{runtime_scale}",
-            number(s.letter_spacing * scale)
-        ));
+        let amount = number(s.letter_spacing * scale);
+        if !run.text.is_empty() && run.text.chars().all(|c| matches!(c, ' ' | '\u{a0}')) {
+            // Tracking does not affect an isolated terminal space in Typst.
+            // Apply the stored advance to each space without adding it twice.
+            args.push("tracking: 0pt".into());
+            args.push(format!("spacing: 100% + {amount}pt{runtime_scale}"));
+        } else {
+            args.push(format!("tracking: {amount}pt{runtime_scale}"));
+        }
     }
     if !s.kerning {
         args.push("kerning: false".into());

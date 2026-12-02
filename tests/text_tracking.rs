@@ -61,6 +61,8 @@ fn collecting_text_styles_preserves_typsts_shaping_and_line_breaks() {
 
         #text(lang:"ar",dir:rtl,tracking:0pt)[مرحبا بالعالم]
 
+        #text(baseline: -6pt)[UP #super(typographic: false)[SUP] UP] normal #text(baseline: 6pt)[DOWN]
+
         #for i in range(4) {[H]}
 
         #text("H")#text("H")#h(0pt)#text("H")
@@ -449,4 +451,104 @@ fn ligatures_and_combining_clusters_keep_native_tracking_and_shaping() {
             .descendants()
             .any(|n| n.tag_name().name() == "rPr" && n.attribute("spc") == Some("100"))
     );
+}
+
+fn import_again(p: &Presentation) -> Presentation {
+    let p = pptx::read(&pptx::write(p).unwrap()).unwrap();
+    let bundle = typptx::typst_source::write_with_options(
+        &p,
+        "assets",
+        &typptx::typst_source::Options {
+            slide_package: typptx::typst_source::SlidePackage::Plain,
+            layout: typptx::typst_source::LayoutMode::Fixed,
+        },
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("import.typ");
+    fs::write(&input, bundle.source).unwrap();
+    for asset in bundle.assets {
+        let path = dir.path().join(asset.path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, asset.bytes).unwrap();
+    }
+    lower::convert(
+        &CompilerWorld::new(&input, None, &[], &[])
+            .unwrap()
+            .compile()
+            .unwrap()
+            .0,
+    )
+    .unwrap()
+}
+
+#[test]
+fn local_baselines_remain_editable_and_do_not_create_extra_lines() {
+    let (p, _) = compile("BASE #text(baseline: -6pt)[UP] #text(baseline: 6pt)[DOWN] END");
+    let back = import_again(&p);
+    let again = import_again(&back);
+    for p in [&p, &back, &again] {
+        let rs = runs(p);
+        assert_eq!(
+            rs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            "BASE UP DOWN END"
+        );
+        let mut at = 0;
+        for run in rs {
+            assert_eq!(run.source_line, 0);
+            near(run.style.size, 20.);
+            for _ in run.text.chars() {
+                let expected = if (5..7).contains(&at) {
+                    6.
+                } else if (8..12).contains(&at) {
+                    -6.
+                } else {
+                    0.
+                };
+                near(run.style.baseline, expected);
+                at += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn baseline_offsets_combine_with_script_offsets_and_group_scaling() {
+    let (p, _) = compile(
+        r#"
+        #text(baseline:-6pt)[BASE #super(typographic:false,size:12pt,baseline:-5pt)[SUP]] END
+
+        #scale(x:150%,y:150%,reflow:true)[#text(baseline:6pt)[SCALED]]
+    "#,
+    );
+    let rs = runs(&p);
+    let sup = rs.iter().find(|r| r.text == "SUP").unwrap();
+    near(sup.style.baseline, 11.);
+    near(sup.style.size, 12.);
+    assert_eq!(sup.source_line, 0);
+    let scaled = rs.iter().find(|r| r.text == "SCALED").unwrap();
+    near(scaled.style.baseline, -6.);
+}
+
+#[test]
+fn whitespace_advance_adjustments_survive_typst_reconstruction() {
+    for amount in [50, 200] {
+        let (p, _) = compile(&format!("#text(spacing:{amount}%)[ONE TWO THREE]"));
+        let imported = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+        let expected: Vec<_> = runs(&imported)
+            .iter()
+            .filter(|r| r.text == " ")
+            .map(|r| r.style.letter_spacing)
+            .collect();
+        assert_eq!(expected.len(), 2);
+        assert!(expected.iter().all(|v| v.abs() > 1.));
+        let back = import_again(&p);
+        let imported_back = pptx::read(&pptx::write(&back).unwrap()).unwrap();
+        let actual: Vec<_> = runs(&imported_back)
+            .iter()
+            .filter(|r| r.text == " ")
+            .map(|r| r.style.letter_spacing)
+            .collect();
+        assert_eq!(actual, expected, "spacing {amount}%");
+    }
 }

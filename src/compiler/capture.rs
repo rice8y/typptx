@@ -96,6 +96,8 @@ pub struct Leaf {
     /// Resolved source tracking in untransformed points. Glyph advances already
     /// include this spacing; it is retained separately for native text styles.
     pub tracking: f64,
+    /// Resolved text baseline offset in untransformed points (positive down).
+    pub text_baseline: f64,
 }
 
 impl Leaf {
@@ -170,7 +172,7 @@ impl Leaf {
 #[derive(Clone)]
 struct CellContinuation {
     stack: Vec<usize>,
-    text_styles: Vec<(Location, bool, f64, f64)>,
+    text_styles: Vec<(Location, bool, f64, f64, f64)>,
 }
 
 #[derive(Default, Clone)]
@@ -196,7 +198,7 @@ pub struct Capture {
     pub line_breaks: Vec<Vec<(usize, Option<usize>)>>,
     pub horizontal_spaces: Vec<Vec<(usize, Option<usize>)>>,
     stack: Vec<usize>,
-    text_styles: Vec<(Location, bool, f64, f64)>,
+    text_styles: Vec<(Location, bool, f64, f64, f64)>,
     /// Page decorations interrupt, but do not belong to, continued body tags.
     page_artifacts: Vec<(Location, Vec<usize>)>,
     /// Each split cell owns its open tags and styles across physical pages.
@@ -337,6 +339,10 @@ impl Capture {
                                 Ok(Value::Float(size)) => *size,
                                 _ => 0.,
                             },
+                            match value.get("typptx-text-baseline") {
+                                Ok(Value::Float(baseline)) => *baseline,
+                                _ => 0.,
+                            },
                         ));
                         continue;
                     }
@@ -419,7 +425,7 @@ impl Capture {
                     if let Some(at) = self
                         .text_styles
                         .iter()
-                        .rposition(|(loc, _, _, _)| loc == location)
+                        .rposition(|(loc, _, _, _, _)| loc == location)
                     {
                         self.text_styles.remove(at);
                     }
@@ -589,19 +595,29 @@ impl Capture {
                         clips: clips.to_vec(),
                         ancestors: self.stack.clone(),
                         frame: bounds,
-                        kerning: self.text_styles.last().is_none_or(|(_, kern, _, _)| *kern),
+                        kerning: self
+                            .text_styles
+                            .last()
+                            .is_none_or(|(_, kern, _, _, _)| *kern),
+                        text_baseline: self
+                            .text_styles
+                            .last()
+                            .map_or(0., |(_, _, _, _, baseline)| *baseline),
                         // Typst resolves tracking before synthesizing script
                         // glyph sizes, then stores it in em advances. Apply
                         // the same glyph-size ratio for the native text style.
-                        tracking: self.text_styles.last().map_or(0., |(_, _, value, size)| {
-                            if let FrameItem::Text(text) = item
-                                && *size > 0.
-                            {
-                                *value * text.size.to_pt() / *size
-                            } else {
-                                *value
-                            }
-                        }),
+                        tracking: self
+                            .text_styles
+                            .last()
+                            .map_or(0., |(_, _, value, size, _)| {
+                                if let FrameItem::Text(text) = item
+                                    && *size > 0.
+                                {
+                                    *value * text.size.to_pt() / *size
+                                } else {
+                                    *value
+                                }
+                            }),
                     });
                 }
             }

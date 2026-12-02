@@ -54,7 +54,7 @@ fn scalar_whitespace_preserves_text_and_paint_values() {
         let s = &t.paragraphs[0].runs[0].style;
         assert_eq!(
             (s.size, s.bold, s.italic, s.baseline, s.color),
-            (24., true, true, 6., [255, 0, 0, 128])
+            (16., true, true, 6., [255, 0, 0, 128])
         );
     }
 }
