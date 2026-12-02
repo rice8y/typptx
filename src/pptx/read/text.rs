@@ -215,7 +215,12 @@ fn paragraphs_with_reduction<'a>(
         }
         props.extend(local);
         let base = base.clone().unwrap_or_else(|| base_style(ctx));
-        let run_defaults: Vec<_> = props.iter().filter_map(|p| child(*p, "defRPr")).collect();
+        let run_defaults: Vec<_> = defaults
+            .iter()
+            .copied()
+            .filter(|n| n.tag_name().name() == "font")
+            .chain(props.iter().filter_map(|p| child(*p, "defRPr")))
+            .collect();
         let mut style = resolve_style(ctx, &base, &run_defaults);
         let mut runs = Vec::new();
         for node in p
