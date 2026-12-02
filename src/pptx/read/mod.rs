@@ -18,7 +18,7 @@ use crate::ir::*;
 use anyhow::{Context as _, Result, bail, ensure};
 use package::*;
 use roxmltree::Node;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use theme::Theme;
 
 /// Import an OOXML presentation without invoking Office or fetching linked media.
@@ -80,17 +80,22 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         .map(|p| package.xml(&p).and_then(Theme::read))
         .transpose()?
         .unwrap_or_default();
+    let properties_xml = related(&rels, "presProps")
+        .map(|path| package.xml(&path))
+        .transpose()?;
+    let properties = properties_xml.as_deref().map(parse).transpose()?;
+    let show_animations = properties
+        .as_ref()
+        .and_then(|doc| child(doc.root_element(), "showPr"))
+        .is_none_or(|show| boolean(show, "showAnimation", true));
     let mut presentation = Presentation {
         schema_version: 1,
         slides: Vec::new(),
         diagnostics: Vec::new(),
         fonts: Vec::new(),
-        math_settings: related(&rels, "presProps")
-            .map(|path| -> Result<_> {
-                let xml = package.xml(&path)?;
-                let properties = parse(&xml)?;
-                math::settings(properties.root_element())
-            })
+        math_settings: properties
+            .as_ref()
+            .map(|doc| math::settings(doc.root_element()))
             .transpose()?
             .flatten(),
     };
@@ -105,6 +110,7 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
             &default_theme,
             child(doc.root_element(), "defaultTextStyle"),
             &table_styles,
+            show_animations,
             &mut presentation.diagnostics,
         )?;
         presentation.slides.push(slide);
@@ -162,6 +168,7 @@ pub(super) struct Context<'a> {
     source: String,
     targets: BTreeMap<String, Vec<usize>>,
     record_targets: bool,
+    inherited_animation_parts: BTreeSet<String>,
     diagnostics: &'a mut Vec<Diagnostic>,
 }
 
@@ -374,6 +381,7 @@ fn read_slide(
     default_theme: &Theme,
     default_text: Option<Node<'_, '_>>,
     table_styles: &str,
+    show_animations: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Slide> {
     let slide_xml = package.xml(path)?;
@@ -425,7 +433,21 @@ fn read_slide(
         part: path.into(),
         source: path.into(),
         targets: BTreeMap::new(),
-        record_targets: false,
+        record_targets: true,
+        inherited_animation_parts: if boolean(root, "showMasterPhAnim", true) {
+            layout_path
+                .iter()
+                .cloned()
+                .chain(
+                    master_path
+                        .iter()
+                        .filter(|_| layout.is_none_or(|l| boolean(l, "showMasterPhAnim", true)))
+                        .cloned(),
+                )
+                .collect()
+        } else {
+            BTreeSet::new()
+        },
         diagnostics,
     };
     let mut slide = Slide {
@@ -558,13 +580,35 @@ fn read_slide(
             slide.notes = Some(notes);
         }
     }
-    if let Some(timing) = child(root, "timing") {
-        match animation::read(&ctx, timing, slide.elements.len()) {
-            Ok(animation) => slide.animation = Some(animation),
+    ctx.source = path.into();
+    let timings: Vec<_> = [
+        (Some(root), Some(path)),
+        (layout, layout_path.as_deref()),
+        (master, master_path.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(root, path)| Some((child(root?, "timing")?, path?)))
+    .collect();
+    if !timings.is_empty() && show_animations {
+        match animation::read(&ctx, &timings, slide.elements.len()) {
+            Ok(animation) => slide.animation = animation,
             Err(error) => ctx.issue(
                 "pptx_animation",
                 format!("{error:#}; objects are emitted as a static slide."),
             ),
+        }
+    } else if !timings.is_empty() {
+        ctx.issue("pptx_animation_disabled", "Slide-show animations are disabled; objects are imported as a static slide without their stored timing.");
+    }
+    if let (Some(animation), Some(style)) = (&slide.animation, &mut slide.page_style) {
+        // Animated master decorations must participate in overlay visibility,
+        // along with later decorations to preserve their paint order.
+        if let Some(first) = style
+            .decorations
+            .iter()
+            .position(|i| animation.steps.iter().any(|step| !step.visible.contains(i)))
+        {
+            style.decorations.truncate(first);
         }
     }
     if child(root, "transition").is_some() {
@@ -610,10 +654,14 @@ fn read_elements<'a>(
                 .and_then(|n| n.attribute("id"))
                 .unwrap_or("unknown")
         );
-        if properties.is_some_and(|n| boolean(n, "hidden", false)) {
-            continue;
-        }
-        if templates && inheritance::placeholder(node).is_some() {
+        if properties.is_some_and(|n| boolean(n, "hidden", false))
+            || (templates && inheritance::placeholder(node).is_some())
+        {
+            if ctx.record_targets
+                && let Some(id) = properties.and_then(|n| n.attribute("id"))
+            {
+                ctx.targets.insert(format!("{}#{id}", ctx.part), Vec::new());
+            }
             continue;
         }
         let layers = inheritance::layers(node, ancestors);
@@ -635,8 +683,31 @@ fn read_elements<'a>(
                 if ctx.record_targets
                     && let Some(id) = properties.and_then(|n| n.attribute("id"))
                 {
-                    ctx.targets
-                        .insert(id.into(), (out.len()..out.len() + elements.len()).collect());
+                    ctx.targets.insert(
+                        format!("{}#{id}", ctx.part),
+                        (out.len()..out.len() + elements.len()).collect(),
+                    );
+                    for layer in layers.iter().filter(|layer| **layer != node) {
+                        let Some(part) = ctx
+                            .parts
+                            .iter()
+                            .find(|(xml, _)| std::ptr::eq(*xml, layer.document().input_text()))
+                            .map(|(_, path)| *path)
+                        else {
+                            continue;
+                        };
+                        if let Some(id) = layer
+                            .children()
+                            .find(|n| n.is_element() && n.tag_name().name().starts_with("nv"))
+                            .and_then(|n| child(n, "cNvPr"))
+                            .and_then(|n| n.attribute("id"))
+                        {
+                            let targets = ctx.targets.entry(format!("{part}#{id}")).or_default();
+                            if ctx.inherited_animation_parts.contains(part) {
+                                targets.extend(out.len()..out.len() + elements.len());
+                            }
+                        }
+                    }
                 }
                 out.extend(elements);
             }

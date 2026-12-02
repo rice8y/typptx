@@ -26,6 +26,9 @@ mod mce;
 #[path = "pptx_import/effects.rs"]
 mod effects;
 
+#[path = "pptx_import/animations.rs"]
+mod animations;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");
