@@ -141,6 +141,12 @@ pub(super) fn block<'a>(
             .is_none_or(|v| matches!(v, "horz" | "vert" | "vert270")),
         "unsupported vertical text orientation"
     );
+    ctx.check_property_effects(
+        &layers
+            .iter()
+            .filter_map(|n| child(*n, "txBody").and_then(|b| child(b, "bodyPr")))
+            .collect::<Vec<_>>(),
+    );
     let paragraphs =
         paragraphs_with_reduction(ctx, body, &styles, Some(base), line_space_reduction)?;
     let placeholder = (role != "other").then(|| role.to_owned());
@@ -177,6 +183,9 @@ pub(super) fn paragraphs<'a>(
     defaults: &[Node<'a, 'a>],
     base: Option<TextStyle>,
 ) -> Result<Vec<Paragraph>> {
+    if let Some(properties) = child(body, "bodyPr") {
+        ctx.check_property_effects(&[properties]);
+    }
     paragraphs_with_reduction(ctx, body, defaults, base, 0.)
 }
 
@@ -212,14 +221,18 @@ fn paragraphs_with_reduction<'a>(
                 apply_style(ctx, &mut style, r);
             }
         }
+        let run_defaults: Vec<_> = props.iter().filter_map(|p| child(*p, "defRPr")).collect();
         let mut runs = Vec::new();
         for node in p
             .children()
             .filter(|n| n.is_element() && !matches!(n.tag_name().name(), "pPr" | "endParaRPr"))
         {
-            inline(ctx, node, &style, &mut runs)?;
+            inline(ctx, node, &style, &run_defaults, &mut runs)?;
         }
         if runs.is_empty() {
+            let mut properties = run_defaults.clone();
+            properties.extend(child(p, "endParaRPr"));
+            ctx.check_property_effects(&properties);
             if let Some(end) = child(p, "endParaRPr") {
                 apply_style(ctx, &mut style, end);
             }
@@ -331,6 +344,7 @@ fn inline(
     ctx: &mut Context<'_>,
     node: Node<'_, '_>,
     base: &TextStyle,
+    defaults: &[Node<'_, '_>],
     out: &mut Vec<Run>,
 ) -> Result<()> {
     if !supported_element(node) {
@@ -343,6 +357,9 @@ fn inline(
         );
         return Ok(());
     }
+    let mut properties = defaults.to_vec();
+    properties.extend(child(node, "rPr"));
+    ctx.check_property_effects(&properties);
     match node.tag_name().name() {
         "r" | "fld" => {
             let mut style = base.clone();

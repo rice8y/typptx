@@ -220,6 +220,33 @@ impl Context<'_> {
                 .iter()
                 .any(|p| child(*p, "scene3d").is_some() || child(*p, "sp3d").is_some())
         {
+            self.effect_issue();
+        }
+    }
+    fn check_property_effects(&mut self, properties: &[Node<'_, '_>]) {
+        let effects = properties
+            .iter()
+            .rev()
+            .find_map(|p| child(*p, "effectLst").or_else(|| child(*p, "effectDag")));
+        let extrusion = properties
+            .iter()
+            .rev()
+            .find_map(|p| child(*p, "sp3d").or_else(|| child(*p, "flatTx")));
+        if effects.is_some_and(|n| n.children().any(|n| n.is_element()))
+            || extrusion.is_some_and(|n| n.tag_name().name() == "sp3d")
+            || properties
+                .iter()
+                .any(|p| child(*p, "scene3d").is_some() || child(*p, "cell3D").is_some())
+        {
+            self.effect_issue();
+        }
+    }
+    fn effect_issue(&mut self) {
+        if !self
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "pptx_effects" && d.source_id == self.source)
+        {
             self.issue("pptx_effects", "Shadows, glow, and 3D effects are not imported into Typst; underlying content is retained without those effects.");
         }
     }
@@ -405,6 +432,9 @@ fn read_slide(
     };
     for part in [Some(root), layout, master].into_iter().flatten() {
         if let Some(background) = child(part, "cSld").and_then(|n| child(n, "bg")) {
+            if let Some(properties) = child(background, "bgPr") {
+                ctx.check_property_effects(&[properties]);
+            }
             if let Some(fill) = child(background, "bgPr").and_then(|n| child(n, "blipFill")) {
                 let bounds = Rect {
                     x: 0.,

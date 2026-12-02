@@ -39,6 +39,9 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
     };
     let columns = table.column_widths.len();
     let props = child(node, "tblPr");
+    if let Some(props) = props {
+        ctx.check_property_effects(&[props]);
+    }
     let style_id = props
         .and_then(|p| child(p, "tableStyleId"))
         .and_then(|n| n.text());
@@ -130,6 +133,12 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 }
             }
             let mut fill = None;
+            let mut effect_layers: Vec<_> = style_layers
+                .iter()
+                .filter_map(|n| child(*n, "tcStyle"))
+                .collect();
+            effect_layers.extend(child(*cell, "tcPr"));
+            ctx.check_property_effects(&effect_layers);
             let mut base = text::base_style(ctx);
             let mut borders: [Option<Option<Stroke>>; 4] = [None, None, None, None];
             for layer in style_layers {
