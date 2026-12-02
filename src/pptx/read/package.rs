@@ -14,6 +14,8 @@ const RELATIONSHIP_NAMESPACES: [&str; 2] = [
 
 pub(super) struct Package {
     parts: BTreeMap<String, Vec<u8>>,
+    content_types: BTreeMap<String, String>,
+    default_content_types: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,7 +78,46 @@ impl Package {
                 "duplicate PPTX part: {name}"
             );
         }
-        Ok(Self { parts })
+        let mut package = Self {
+            parts,
+            content_types: BTreeMap::new(),
+            default_content_types: BTreeMap::new(),
+        };
+        if package.parts.contains_key("[content_types].xml") {
+            let xml = package.xml("[content_types].xml")?;
+            let doc = parse(&xml)?;
+            for entry in children(doc.root_element(), "Override") {
+                if let (Some(name), Some(kind)) =
+                    (entry.attribute("PartName"), entry.attribute("ContentType"))
+                {
+                    let name = name
+                        .strip_prefix('/')
+                        .context("invalid content type part name")?;
+                    package.content_types.insert(part_key(name)?, kind.into());
+                }
+            }
+            for entry in children(doc.root_element(), "Default") {
+                if let (Some(extension), Some(kind)) =
+                    (entry.attribute("Extension"), entry.attribute("ContentType"))
+                {
+                    package
+                        .default_content_types
+                        .insert(extension.to_ascii_lowercase(), kind.into());
+                }
+            }
+        }
+        Ok(package)
+    }
+
+    pub fn content_type(&self, path: &str) -> Option<&str> {
+        self.content_types
+            .get(&path.to_ascii_lowercase())
+            .or_else(|| {
+                let name = path.rsplit('/').next()?;
+                self.default_content_types
+                    .get(&name.rsplit_once('.')?.1.to_ascii_lowercase())
+            })
+            .map(String::as_str)
     }
 
     pub fn data(&self, path: &str) -> Result<&[u8]> {

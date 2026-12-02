@@ -77,7 +77,7 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         .transpose()?
         .unwrap_or_default();
     let default_theme = related(&rels, "theme")
-        .map(|p| package.xml(&p).and_then(Theme::read))
+        .map(|p| Theme::read(&package, &p))
         .transpose()?
         .unwrap_or_default();
     let properties_xml = related(&rels, "presProps")
@@ -303,11 +303,19 @@ impl Context<'_> {
         slide.map(LinkTarget::Slide)
     }
     fn image(&mut self, blip: Node<'_, '_>) -> Result<(String, Vec<u8>, Option<String>)> {
-        let part = self
-            .parts
-            .iter()
-            .find(|(xml, _)| std::ptr::eq(*xml, blip.document().input_text()))
-            .map_or(self.part.as_str(), |(_, path)| *path);
+        self.image_from(blip, None)
+    }
+    fn image_from(
+        &mut self,
+        blip: Node<'_, '_>,
+        source_part: Option<&str>,
+    ) -> Result<(String, Vec<u8>, Option<String>)> {
+        let part = source_part.unwrap_or_else(|| {
+            self.parts
+                .iter()
+                .find(|(xml, _)| std::ptr::eq(*xml, blip.document().input_text()))
+                .map_or(self.part.as_str(), |(_, path)| *path)
+        });
         let inherited;
         let rels = if part == self.part {
             &self.rels
@@ -328,6 +336,20 @@ impl Context<'_> {
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            if let Some(kind) = self.package.content_type(&rel.target) {
+                ext = match kind.to_ascii_lowercase().as_str() {
+                    "image/svg+xml" => "svg",
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    "image/tiff" => "tiff",
+                    "image/emf" | "image/x-emf" => "emf",
+                    "image/wmf" | "image/x-wmf" => "wmf",
+                    _ => &ext,
+                }
+                .into();
+            }
             // Office accepts mislabeled media parts (e.g. JPEG bytes in .png).
             // Typst selects its decoder by suffix, so preserve the bytes but
             // name the extracted asset after its actual encoding.
@@ -405,14 +427,23 @@ fn read_slide(
         .transpose()?
         .unwrap_or_default();
     let mut theme = related(&master_rels, "theme")
-        .map(|p| package.xml(&p).and_then(Theme::read))
+        .map(|p| Theme::read(package, &p))
         .transpose()?
         .unwrap_or_else(|| default_theme.clone());
     let master = master_doc.as_ref().map(|d| d.root_element());
     let layout = layout_doc.as_ref().map(|d| d.root_element());
+    theme.apply_override(package, &layout_rels)?;
+    theme.apply_override(package, &slide_rels)?;
     theme.apply_map(master.and_then(|m| child(m, "clrMap")));
+    let master_map = theme.map.clone();
     for node in [layout, Some(root)].into_iter().flatten() {
-        theme.apply_map(child(node, "clrMapOvr").and_then(|n| child(n, "overrideClrMapping")));
+        if let Some(overrides) = child(node, "clrMapOvr") {
+            if child(overrides, "masterClrMapping").is_some() {
+                theme.map = master_map.clone();
+            } else {
+                theme.apply_map(child(overrides, "overrideClrMapping"));
+            }
+        }
     }
     let mut ctx = Context {
         package,
@@ -472,7 +503,7 @@ fn read_slide(
                     width: size.0,
                     height: size.1,
                 };
-                match picture(&mut ctx, background, fill, None, bounds) {
+                match picture(&mut ctx, background, fill, None, bounds, None, None) {
                     Ok(image) => slide.elements.push(image),
                     Err(error) => ctx.issue("unsupported_pptx_background", error.to_string()),
                 }
@@ -802,18 +833,35 @@ fn read_element<'a>(
         "sp" | "cxnSp" => {
             let props: Vec<_> = layers.iter().filter_map(|n| child(*n, "spPr")).collect();
             let style = layers.iter().rev().find_map(|n| child(*n, "style"));
-            let declared_fill = props.iter().rev().find_map(|n| inheritance::fill(*n));
+            let style_fill = style
+                .and_then(|n| child(n, "fillRef"))
+                .and_then(|n| ctx.theme.style_fill(n));
+            let style_doc = style_fill.as_ref().map(|(xml, _)| parse(xml)).transpose()?;
+            let style_node = style_doc.as_ref().and_then(|doc| {
+                doc.root_element()
+                    .children()
+                    .find(|n| supported_element(*n))
+            });
+            let style_color = style_fill.as_ref().and_then(|(_, color)| *color);
+            let mut declared_fill = style_node;
+            for local in props.iter().filter_map(|p| inheritance::fill(*p)) {
+                // Office merges a missing solid color only through another
+                // solidFill; a different fill kind or noFill stops inheritance.
+                if local.tag_name().name() == "solidFill"
+                    && declared_fill.is_some_and(|n| n.tag_name().name() == "solidFill")
+                    && ctx.theme.color(local, style_color).is_none()
+                {
+                    continue;
+                }
+                declared_fill = Some(local);
+            }
             let fill_node = match declared_fill {
                 Some(n) if n.tag_name().name() == "grpFill" => inheritance::group_fill(n)?,
                 other => other,
             };
             let fill = if let Some(p) = fill_node {
                 ctx.check_gradient(p);
-                ctx.theme.brush(p, None)
-            } else if declared_fill.is_none() {
-                style
-                    .and_then(|n| child(n, "fillRef"))
-                    .and_then(|n| ctx.style_brush(n))
+                ctx.theme.brush(p, style_color)
             } else {
                 None
             };
@@ -841,7 +889,16 @@ fn read_element<'a>(
                 .find_map(|p| child(*p, "custGeom").or_else(|| child(*p, "prstGeom")));
             let mut elements = Vec::new();
             if let Some(image_fill) = fill_node.filter(|n| n.tag_name().name() == "blipFill") {
-                elements.push(picture(ctx, node, image_fill, geom, bounds)?);
+                let source = (Some(image_fill) == style_node).then(|| ctx.theme.part.clone());
+                elements.push(picture(
+                    ctx,
+                    node,
+                    image_fill,
+                    geom,
+                    bounds,
+                    source.as_deref(),
+                    Some(transform),
+                )?);
             }
             if fill.is_some() || stroke.is_some() {
                 elements.extend(geometry::shapes(geom, bounds, fill, stroke)?);
@@ -854,9 +911,48 @@ fn read_element<'a>(
         }
         "pic" => {
             let fill = child(node, "blipFill").context("picture has no image fill")?;
-            let geom = child(node, "spPr")
-                .and_then(|n| child(n, "custGeom").or_else(|| child(n, "prstGeom")));
-            vec![picture(ctx, node, fill, geom, bounds)?]
+            let properties = child(node, "spPr");
+            let geom =
+                properties.and_then(|n| child(n, "custGeom").or_else(|| child(n, "prstGeom")));
+            let mut elements = Vec::new();
+            if let Some(background) = properties.and_then(inheritance::fill) {
+                ensure!(
+                    background.tag_name().name() != "pattFill",
+                    "pattern picture fills are unsupported"
+                );
+                if background.tag_name().name() == "blipFill" {
+                    elements.push(picture(
+                        ctx,
+                        node,
+                        background,
+                        geom,
+                        bounds,
+                        None,
+                        Some(transform),
+                    )?);
+                } else {
+                    ctx.check_gradient(background);
+                    if let Some(brush) = ctx.theme.brush(background, None) {
+                        elements.extend(geometry::shapes(geom, bounds, Some(brush), None)?);
+                    }
+                }
+            }
+            elements.push(picture(
+                ctx,
+                node,
+                fill,
+                geom,
+                bounds,
+                None,
+                Some(transform),
+            )?);
+            if let Some(line) = properties.and_then(|n| child(n, "ln")) {
+                ctx.check_gradient(line);
+                if let Some(stroke) = ctx.theme.stroke(line, None) {
+                    elements.extend(geometry::shapes(geom, bounds, None, Some(stroke))?);
+                }
+            }
+            elements
         }
         "graphicFrame" => {
             let data = child(node, "graphic")
@@ -911,9 +1007,11 @@ fn picture(
     fill: Node<'_, '_>,
     geometry: Option<Node<'_, '_>>,
     bounds: Rect,
+    source_part: Option<&str>,
+    transform: Option<Node<'_, '_>>,
 ) -> Result<Element> {
     ensure!(
-        child(fill, "tile").is_none(),
+        child(fill, "tile").is_none() && child(fill, "stretch").is_some(),
         "tiled pictures are unsupported"
     );
     let offsets = |n| {
@@ -932,7 +1030,7 @@ fn picture(
         "picture fill rectangle has no visible area"
     );
     let blip = child(fill, "blip").context("picture has no image reference")?;
-    let (mut extension, mut bytes, svg) = ctx.image(blip)?;
+    let (mut extension, mut bytes, svg) = ctx.image_from(blip, source_part)?;
     picture_effects::apply(ctx, blip, &mut extension, &mut bytes, svg.as_deref())?;
     let crop = child(fill, "srcRect");
     let [l, t, r, b] = crop.map_or([0.; 4], |n| {
@@ -947,14 +1045,6 @@ fn picture(
         1. - l - r > 0. && 1. - t - b > 0.,
         "picture crop has no visible area"
     );
-    let width = bounds.width * (1. - fl - fr) / (1. - l - r);
-    let height = bounds.height * (1. - ft - fb) / (1. - t - b);
-    let full = Rect {
-        x: bounds.x + fl * bounds.width - l * width,
-        y: bounds.y + ft * bounds.height - t * height,
-        width,
-        height,
-    };
     let shapes = geometry::shapes(
         geometry,
         bounds,
@@ -971,14 +1061,53 @@ fn picture(
         })
         .flatten()
         .collect();
-    let rectangular = rectangle_path(&mask, bounds.width, bounds.height);
+    let rotation = transform
+        .filter(|_| !boolean(fill, "rotWithShape", true))
+        .map_or(0., |t| {
+            let reflection = boolean(t, "flipH", false) != boolean(t, "flipV", false);
+            number(t, "rot", 0.) / 60_000. * if reflection { -1. } else { 1. }
+        });
+    let mut paint_bounds = bounds;
+    if rotation.abs() > 1e-8 {
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        paint_bounds.width = bounds.width * cos.abs() + bounds.height * sin.abs();
+        paint_bounds.height = bounds.width * sin.abs() + bounds.height * cos.abs();
+        paint_bounds.x += (bounds.width - paint_bounds.width) / 2.;
+        paint_bounds.y += (bounds.height - paint_bounds.height) / 2.;
+        let rotate = |p: &mut [f64; 2]| {
+            let (x, y) = (p[0] - bounds.width / 2., p[1] - bounds.height / 2.);
+            *p = [
+                cos * x - sin * y + paint_bounds.width / 2.,
+                sin * x + cos * y + paint_bounds.height / 2.,
+            ];
+        };
+        for command in &mut mask {
+            match command {
+                PathCommand::Move(p) | PathCommand::Line(p) => rotate(p),
+                PathCommand::Cubic(points) => points.iter_mut().for_each(rotate),
+                PathCommand::Close => {}
+            }
+        }
+    }
+    let width = paint_bounds.width * (1. - fl - fr) / (1. - l - r);
+    let height = paint_bounds.height * (1. - ft - fb) / (1. - t - b);
+    let full = Rect {
+        x: paint_bounds.x + fl * paint_bounds.width - l * width,
+        y: paint_bounds.y + ft * paint_bounds.height - t * height,
+        width,
+        height,
+    };
+    let rectangular = rectangle_path(&mask, paint_bounds.width, paint_bounds.height);
     // Source cropping is stretched into fillRect, so neither the cropped
     // source pixels nor the picture geometry may paint into its margins.
     if [fl, ft, fr, fb].iter().any(|v| *v > 0.) {
-        let (left, top) = (fl.max(0.) * bounds.width, ft.max(0.) * bounds.height);
+        let (left, top) = (
+            fl.max(0.) * paint_bounds.width,
+            ft.max(0.) * paint_bounds.height,
+        );
         let (right, bottom) = (
-            (1. - fr.max(0.)) * bounds.width,
-            (1. - fb.max(0.)) * bounds.height,
+            (1. - fr.max(0.)) * paint_bounds.width,
+            (1. - fb.max(0.)) * paint_bounds.height,
         );
         if rectangular {
             mask = vec![
@@ -991,7 +1120,7 @@ fn picture(
         } else {
             use crate::geometry::paths;
             let path = paths::shape_path(&VectorShape {
-                bounds,
+                bounds: paint_bounds,
                 commands: mask,
                 fill: None,
                 stroke: None,
@@ -1009,7 +1138,7 @@ fn picture(
                 Rect {
                     x: 0.,
                     y: 0.,
-                    ..bounds
+                    ..paint_bounds
                 },
             )
             .unwrap_or_default();
@@ -1017,8 +1146,8 @@ fn picture(
     }
     let clip = if crop.is_some() || [fl, ft, fr, fb].iter().any(|v| *v != 0.) || !rectangular {
         let offset = |p: &mut [f64; 2]| {
-            p[0] += bounds.x - full.x;
-            p[1] += bounds.y - full.y;
+            p[0] += paint_bounds.x - full.x;
+            p[1] += paint_bounds.y - full.y;
         };
         for command in &mut mask {
             match command {
@@ -1034,14 +1163,30 @@ fn picture(
     let alt = descendant(node, "cNvPr")
         .and_then(|n| n.attribute("descr"))
         .map(str::to_owned);
-    Ok(Element::Picture {
+    let picture = Element::Picture {
         bounds: full,
         clip,
         extension,
         alt,
         svg,
         bytes,
-    })
+    };
+    if rotation.abs() > 1e-8 {
+        // The shape still rotates its mask and border. Counter-rotate only
+        // the picture, whose stretch frame is the rotated shape's bounding box.
+        Ok(Element::Group(ObjectGroup {
+            bounds,
+            content_bounds: bounds,
+            rotation: -rotation,
+            opacity: 1.,
+            effect: None,
+            flip_x: false,
+            flip_y: false,
+            elements: vec![picture],
+        }))
+    } else {
+        Ok(picture)
+    }
 }
 
 fn rectangle_path(commands: &[PathCommand], width: f64, height: f64) -> bool {

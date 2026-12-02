@@ -32,8 +32,18 @@ pub(super) fn read(
         "invalid chart relationship"
     );
     let xml = ctx.package.xml(&rel.target)?;
+    let chart_rels = ctx.package.relationships(&rel.target)?;
     let doc = parse(&xml)?;
-    let root = doc.root_element();
+    let previous = ctx.theme.clone();
+    let result = (|| {
+        ctx.theme.apply_override(ctx.package, &chart_rels)?;
+        read_chart(ctx, doc.root_element(), bounds)
+    })();
+    ctx.theme = previous;
+    result
+}
+
+fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result<Vec<Element>> {
     for fill in root
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "gradFill")
