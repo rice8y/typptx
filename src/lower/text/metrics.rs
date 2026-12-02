@@ -68,9 +68,13 @@ pub(in crate::lower) fn script_metrics(
     leaf: &Leaf,
     text: &TextItem,
 ) -> (f64, f64, f64) {
-    let regular = (text.size.to_pt(), 0.0, leaf.position.1);
+    let regular = (
+        text.size.to_pt(),
+        -leaf.text_baseline,
+        leaf.position.1 - leaf.text_baseline * leaf.scale(),
+    );
     if capture.is_svg_math(leaf) {
-        return regular;
+        return (text.size.to_pt(), 0., leaf.position.1);
     }
     if let Some(eq) = capture.nearest(leaf, Kind::Equation)
         && let Some(np) = capture.nodes[eq].pages.get(&page)
@@ -194,7 +198,11 @@ pub(in crate::lower) fn script_metrics(
         } else {
             0.0
         };
-    (native_size, shift, logical_baseline)
+    (
+        native_size,
+        shift - leaf.text_baseline,
+        logical_baseline - leaf.text_baseline * leaf.scale(),
+    )
 }
 
 pub(super) fn code_font_scale(

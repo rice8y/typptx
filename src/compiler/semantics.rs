@@ -185,6 +185,10 @@ fn realize<'a>(
                         styles.resolve(TextElem::tracking).to_pt().into_value(),
                     ),
                     (
+                        "typptx-text-baseline".into(),
+                        styles.resolve(TextElem::baseline).to_pt().into_value(),
+                    ),
+                    (
                         "typptx-text-size".into(),
                         styles.resolve(TextElem::size).to_pt().into_value(),
                     ),

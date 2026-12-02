@@ -216,3 +216,82 @@ fn imported_eot_fonts_still_enforce_container_permissions_and_validate_data() {
     malformed[34..36].copy_from_slice(&[0x4c, 0x50]);
     assert!(embedded_sfnt(&malformed).is_none());
 }
+
+#[test]
+fn eot_headers_select_english_names_without_changing_font_data() {
+    use typst::{foundations::Bytes, layout::Abs, text::Font};
+    use write_fonts::{
+        FontBuilder,
+        from_obj::ToOwnedTable,
+        read::{FontRef, TableProvider},
+        tables::name::NameRecord,
+        types::NameId,
+    };
+    let (source, _) = typst_kit::fonts::embedded()
+        .find(|(f, _)| f.data().as_slice().starts_with(&[0, 1, 0, 0]))
+        .unwrap();
+    let parsed = FontRef::new(source.data().as_slice()).unwrap();
+    for english in [false, true] {
+        let mut names: write_fonts::tables::name::Name = parsed.name().unwrap().to_owned_table();
+        names
+            .name_record
+            .retain(|n| ![1, 2, 4, 5, 16, 17].contains(&n.name_id.to_u16()));
+        for language in [0x407, 0x409] {
+            if language == 0x409 && !english {
+                continue;
+            }
+            for id in [1, 2, 4, 5] {
+                let value = format!(
+                    "{} {id}",
+                    if language == 0x409 {
+                        "English"
+                    } else {
+                        "Deutsch"
+                    }
+                );
+                names.name_record.push(NameRecord::new(
+                    3,
+                    1,
+                    language,
+                    NameId::new(id),
+                    value.into(),
+                ));
+            }
+        }
+        names.name_record.sort();
+        let mut builder = FontBuilder::new();
+        builder.add_table(&names).unwrap();
+        builder.copy_missing_tables(parsed.clone());
+        let data = builder.build();
+        let font = Font::new(Bytes::new(data.clone()), 0).unwrap();
+        let instance =
+            font.clone()
+                .instantiate(font.info().variant, Abs::pt(20.), &Default::default());
+        let encoded = eot(&instance).unwrap();
+        assert!(encoded.ends_with(&data));
+        let mut cursor = 80;
+        for id in [1, 2, 5, 4] {
+            assert_eq!(&encoded[cursor..cursor + 2], &[0, 0]);
+            cursor += 2;
+            let length =
+                u16::from_le_bytes(encoded[cursor..cursor + 2].try_into().unwrap()) as usize;
+            cursor += 2;
+            let name = String::from_utf16(
+                &encoded[cursor..cursor + length]
+                    .chunks_exact(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            assert_eq!(
+                name,
+                if english {
+                    format!("English {id}")
+                } else {
+                    String::new()
+                }
+            );
+            cursor += length;
+        }
+    }
+}

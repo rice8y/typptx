@@ -12,6 +12,8 @@ pub(super) struct Theme {
     pub map: BTreeMap<String, String>,
     pub major: String,
     pub minor: String,
+    major_fonts: BTreeMap<String, String>,
+    minor_fonts: BTreeMap<String, String>,
 }
 
 impl Default for Theme {
@@ -47,6 +49,8 @@ impl Default for Theme {
             .collect(),
             major: "Arial".into(),
             minor: "Arial".into(),
+            major_fonts: BTreeMap::new(),
+            minor_fonts: BTreeMap::new(),
         }
     }
 }
@@ -79,16 +83,24 @@ impl Theme {
                 }
             }
         }
-        for (name, slot) in [
-            ("majorFont", &mut self.major),
-            ("minorFont", &mut self.minor),
+        for (name, latin, fonts) in [
+            ("majorFont", &mut self.major, &mut self.major_fonts),
+            ("minorFont", &mut self.minor, &mut self.minor_fonts),
         ] {
-            if let Some(font) = descendant(doc.root_element(), name)
-                .and_then(|n| child(n, "latin"))
-                .and_then(|n| n.attribute("typeface"))
-                .filter(|s| !s.is_empty())
-            {
-                *slot = font.into();
+            if let Some(collection) = descendant(doc.root_element(), name) {
+                fonts.clear();
+                if let Some(value) = child(collection, "latin")
+                    .and_then(|n| n.attribute("typeface"))
+                    .filter(|s| !s.is_empty())
+                {
+                    *latin = value.into();
+                }
+                for font in collection.children().filter(|n| supported_element(*n)) {
+                    if let Some(value) = font.attribute("typeface").filter(|s| !s.is_empty()) {
+                        let key = font.attribute("script").unwrap_or(font.tag_name().name());
+                        fonts.insert(key.into(), value.into());
+                    }
+                }
             }
         }
         // A color/font-only override must keep the inherited format scheme,
@@ -109,13 +121,41 @@ impl Theme {
     }
 
     pub fn font(&self, value: &str) -> String {
-        if value.starts_with("+mj") {
-            self.major.clone()
+        self.script_font(value, "Latn", "en")
+    }
+
+    pub fn script_font(&self, value: &str, script: &str, language: &str) -> String {
+        let (latin, fonts) = if value.starts_with("+mj") {
+            (&self.major, &self.major_fonts)
         } else if value.starts_with("+mn") || value.is_empty() {
-            self.minor.clone()
+            (&self.minor, &self.minor_fonts)
         } else {
-            value.into()
+            return value.into();
+        };
+        let slot = value.rsplit('-').next().unwrap_or("lt");
+        if matches!(slot, "ea" | "cs") {
+            if let Some(font) = fonts.get(slot) {
+                return font.clone();
+            }
+            let script = match script {
+                "Hira" | "Kana" => "Jpan",
+                "Hani" if language.starts_with("ja") => "Jpan",
+                "Hani" if language.starts_with("ko") => "Hang",
+                "Hani"
+                    if ["zh-TW", "zh-HK", "zh-MO", "zh-Hant"]
+                        .iter()
+                        .any(|s| language.starts_with(s)) =>
+                {
+                    "Hant"
+                }
+                "Hani" => "Hans",
+                other => other,
+            };
+            if let Some(font) = fonts.get(script) {
+                return font.clone();
+            }
         }
+        latin.clone()
     }
 
     pub fn color(&self, parent: Node<'_, '_>, placeholder: Option<[u8; 4]>) -> Option<[u8; 4]> {

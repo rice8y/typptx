@@ -35,6 +35,9 @@ mod tables;
 #[path = "pptx_import/image_theme.rs"]
 mod image_theme;
 
+#[path = "pptx_import/text_inheritance.rs"]
+mod text_inheritance;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");

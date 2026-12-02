@@ -228,7 +228,9 @@ fn eot(font: &FontInstance) -> Option<Vec<u8>> {
             .ttf()
             .names()
             .into_iter()
-            .filter(|n| n.name_id == id)
+            // EOT names are English, not the first localized SFNT record.
+            // An absent English name remains empty rather than mislabeled.
+            .filter(|n| n.name_id == id && n.platform_id as u16 == 3 && n.language_id == 0x409)
             .find_map(|n| n.to_string())
             .unwrap_or_default();
         let bytes: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();

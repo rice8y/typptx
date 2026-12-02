@@ -3,6 +3,8 @@ use crate::ir::*;
 use anyhow::{Result, ensure};
 use roxmltree::Node;
 
+mod fonts;
+
 pub(super) fn base_style(ctx: &Context<'_>) -> TextStyle {
     TextStyle {
         capitalization: None,
@@ -12,7 +14,7 @@ pub(super) fn base_style(ctx: &Context<'_>) -> TextStyle {
         pitch_family: 0,
         size: 18.,
         baseline: 0.,
-        kerning: true,
+        kerning: false,
         letter_spacing: 0.,
         bold: false,
         italic: false,
@@ -73,7 +75,9 @@ pub(super) fn block<'a>(
     let mut text_rotation = 0.;
     let mut base = base_style(ctx);
     for layer in layers {
-        if let Some(style) = child(*layer, "style").and_then(|n| child(n, "fontRef")) {
+        if *layer == shape
+            && let Some(style) = child(*layer, "style").and_then(|n| child(n, "fontRef"))
+        {
             base.font = if style.attribute("idx") == Some("major") {
                 ctx.theme.major.clone()
             } else {
@@ -205,29 +209,20 @@ fn paragraphs_with_reduction<'a>(
         for node in defaults.iter().copied().chain(child(body, "lstStyle")) {
             if node.tag_name().name() == "pPr" {
                 props.push(node);
-            } else {
-                if let Some(n) = child(node, "defPPr") {
-                    props.push(n);
-                }
-                if let Some(n) = child(node, &key) {
-                    props.push(n);
-                }
+            } else if let Some(n) = child(node, &key) {
+                props.push(n);
             }
         }
         props.extend(local);
-        let mut style = base.clone().unwrap_or_else(|| base_style(ctx));
-        for prop in &props {
-            if let Some(r) = child(*prop, "defRPr") {
-                apply_style(ctx, &mut style, r);
-            }
-        }
+        let base = base.clone().unwrap_or_else(|| base_style(ctx));
         let run_defaults: Vec<_> = props.iter().filter_map(|p| child(*p, "defRPr")).collect();
+        let mut style = resolve_style(ctx, &base, &run_defaults);
         let mut runs = Vec::new();
         for node in p
             .children()
             .filter(|n| n.is_element() && !matches!(n.tag_name().name(), "pPr" | "endParaRPr"))
         {
-            inline(ctx, node, &style, &run_defaults, &mut runs)?;
+            inline(ctx, node, &base, &run_defaults, &mut runs)?;
         }
         let justification = math::justification(p)?;
         for run in &mut runs {
@@ -239,9 +234,8 @@ fn paragraphs_with_reduction<'a>(
             let mut properties = run_defaults.clone();
             properties.extend(child(p, "endParaRPr"));
             ctx.check_property_effects(&properties);
-            if let Some(end) = child(p, "endParaRPr") {
-                apply_style(ctx, &mut style, end);
-            }
+            style = resolve_style(ctx, &base, &properties);
+            style.font = ctx.theme.font(&style.font);
             runs.push(run(String::new(), style.clone()));
         }
         let size = runs.iter().map(|r| r.style.size).fold(style.size, f64::max);
@@ -369,24 +363,32 @@ fn inline(
     ctx.check_property_effects(&properties);
     match node.tag_name().name() {
         "r" | "fld" => {
-            let mut style = base.clone();
-            let properties = child(node, "rPr");
-            if let Some(p) = properties {
-                apply_style(ctx, &mut style, p);
+            let mut style = resolve_style(ctx, base, &properties);
+            // Office displays baseline-shifted runs at two thirds of their
+            // nominal size. Mirror the writer's compensation, after resolving
+            // the baseline and kerning threshold from the nominal size.
+            if style.baseline.abs() > 0.001 {
+                style.size *= 2. / 3.;
             }
-            let text =
+            let value: String =
                 if node.tag_name().name() == "fld" && node.attribute("type") == Some("slidenum") {
                     ctx.slide_number.to_string()
                 } else {
                     children(node, "t").filter_map(|t| t.text()).collect()
                 };
-            let mut r = run(text, style);
-            r.hyperlink = properties
+            let hyperlink = child(node, "rPr")
                 .and_then(|p| child(p, "hlinkClick"))
                 .and_then(|n| ctx.hyperlink(n));
-            out.push(r);
+            for (value, font, pitch) in fonts::segments(ctx, &value, &properties, &style) {
+                let mut style = style.clone();
+                style.font = font;
+                style.pitch_family = pitch;
+                let mut r = run(value, style);
+                r.hyperlink = hyperlink.clone();
+                out.push(r);
+            }
         }
-        "br" => out.push(run("\n".into(), base.clone())),
+        "br" => out.push(run("\n".into(), resolve_style(ctx, base, &properties))),
         "m" | "oMath" | "oMathPara" => {
             let math_node = if matches!(node.tag_name().name(), "oMath" | "oMathPara") {
                 Some(node)
@@ -394,7 +396,7 @@ fn inline(
                 descendant(node, "oMathPara").or_else(|| descendant(node, "oMath"))
             };
             if let Some(n) = math_node {
-                let mut style = base.clone();
+                let mut style = resolve_style(ctx, base, defaults);
                 style.font = "Cambria Math".into();
                 let drawing_properties = || {
                     n.descendants().filter(|n| {
@@ -444,6 +446,35 @@ fn inline(
         ),
     }
     Ok(())
+}
+
+fn resolve_style(
+    ctx: &mut Context<'_>,
+    base: &TextStyle,
+    properties: &[Node<'_, '_>],
+) -> TextStyle {
+    let mut style = base.clone();
+    for p in properties {
+        apply_style(ctx, &mut style, *p);
+    }
+    // Relative values remain unresolved until the most specific size is known.
+    if let Some(p) = properties
+        .iter()
+        .rev()
+        .find(|p| p.attribute("kern").is_some())
+    {
+        let threshold = number(*p, "kern", 0.) / 100.;
+        // Keep the existing explicit-zero behavior; omission disables kerning.
+        style.kerning = threshold > 0. && threshold <= style.size;
+    }
+    if let Some(p) = properties
+        .iter()
+        .rev()
+        .find(|p| p.attribute("baseline").is_some())
+    {
+        style.baseline = percent(*p, "baseline", 0.) * style.size;
+    }
+    style
 }
 
 pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<'_, '_>) {
