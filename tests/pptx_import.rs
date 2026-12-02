@@ -38,6 +38,9 @@ mod image_theme;
 #[path = "pptx_import/text_inheritance.rs"]
 mod text_inheritance;
 
+#[path = "pptx_import/charts.rs"]
+mod charts;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");

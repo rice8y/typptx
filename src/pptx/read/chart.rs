@@ -7,6 +7,7 @@ use roxmltree::Node;
 use std::collections::BTreeMap;
 
 mod axis;
+mod content;
 mod error_bars;
 
 struct Series<'a> {
@@ -15,6 +16,7 @@ struct Series<'a> {
     categories: Vec<String>,
     values: Vec<Option<f64>>,
     x_values: Vec<Option<f64>>,
+    range_labels: Option<Vec<Option<String>>>,
     errors: Vec<error_bars::ErrorBars>,
     fill: Brush,
     stroke: Option<Stroke>,
@@ -46,7 +48,7 @@ pub(super) fn read(
 fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result<Vec<Element>> {
     for fill in root
         .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "gradFill")
+        .filter(|n| content::visible(*n) && n.tag_name().name() == "gradFill")
     {
         ctx.check_gradient(fill);
     }
@@ -73,7 +75,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             p.tag_name().name()
         );
     }
-    for n in plot.descendants().filter(|n| n.is_element()) {
+    for n in plot.descendants().filter(|n| content::visible(*n)) {
         if matches!(n.tag_name().name(), "trendline" | "multiLvlStrRef") {
             ctx.issue(
                 "unsupported_pptx_chart",
@@ -94,7 +96,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 !cached.is_empty(),
                 "chart series has no cached numeric values"
             );
-            let values = cached
+            let mut values = cached
                 .iter()
                 .map(|v| v.as_deref().map(str::parse::<f64>).transpose())
                 .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -102,6 +104,11 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 values.iter().flatten().all(|v| v.is_finite()),
                 "non-finite chart values"
             );
+            if content::blanks(chart, *p) == "zero" {
+                values.iter_mut().for_each(|v| {
+                    v.get_or_insert(0.);
+                });
+            }
             let x_values = if scatter {
                 let source = child(n, "xVal").context("scatter series has no x values")?;
                 let xs = cache(source)?
@@ -119,7 +126,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             let mut categories = child(n, if scatter { "xVal" } else { "cat" })
                 .map(cache)
                 .transpose()?
-                .unwrap_or_default()
+                .unwrap_or_else(|| (1..=values.len()).map(|i| Some(i.to_string())).collect())
                 .into_iter()
                 .map(|s| s.unwrap_or_default())
                 .collect::<Vec<_>>();
@@ -141,7 +148,9 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 .into_iter()
                 .flatten()
                 .next()
-                .unwrap_or_else(|| format!("Series {}", series_index + 1));
+                .unwrap_or_else(|| {
+                    format!("Series {:.0}", value(n, "idx", series_index as f64) + 1.)
+                });
             let fill = fill(ctx, n)
                 .or_else(|| shape_stroke(ctx, n).map(|s| s.paint))
                 .unwrap_or_else(|| palette(ctx, series_index));
@@ -150,12 +159,20 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 .map(|n| ctx.theme.stroke(n, None))
                 .unwrap_or_else(|| Some(line_style(fill.clone(), 2.25)));
             let errors = error_bars::ErrorBars::read(ctx, n, *p, &values, &x_values);
+            let range_labels = content::extension(n, "datalabelsRange")
+                .and_then(|n| {
+                    n.children()
+                        .find(|n| n.has_tag_name((content::C15, "dlblRangeCache")))
+                })
+                .map(cache)
+                .transpose()?;
             series.push(Series {
                 node: n,
                 name,
                 categories,
                 values,
                 x_values,
+                range_labels,
                 errors,
                 fill,
                 stroke,
@@ -185,18 +202,8 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
     let title = child(chart, "title");
     let title_text = title
         .map(|n| {
-            if let Some(tx) = child(n, "tx") {
-                let rich: String = tx
-                    .descendants()
-                    .filter(|n| n.is_element() && n.tag_name().name() == "t")
-                    .filter_map(|n| n.text())
-                    .collect();
-                if !rich.is_empty() {
-                    return rich;
-                }
-                if let Ok(v) = cache(tx) {
-                    return v.into_iter().flatten().collect::<Vec<_>>().join(" ");
-                }
+            if let Ok(Some(value)) = content::text(n) {
+                return value;
             }
             if series_index == 1 {
                 first_series.name.clone()
@@ -230,6 +237,30 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 area.height -= legend_size;
             }
             _ => area.height -= legend_size,
+        }
+    }
+    let axis_titles = content::axis_titles(plot)?;
+    for side in ["l", "r", "t", "b"] {
+        let mut title_space = 0.0_f64;
+        for (axis, _) in &axis_titles {
+            if val(*axis, "axPos", "l") == side {
+                let style = text_style(ctx, child(*axis, "title").unwrap(), &base)?;
+                title_space = title_space.max(style.size * 1.8);
+            }
+        }
+        if title_space > 0. {
+            match side {
+                "l" => {
+                    area.x += title_space;
+                    area.width -= title_space;
+                }
+                "r" => area.width -= title_space,
+                "t" => {
+                    area.y += title_space;
+                    area.height -= title_space;
+                }
+                _ => area.height -= title_space,
+            }
         }
     }
     if let Some(manual) = child(plot, "layout").and_then(|n| child(n, "manualLayout")) {
@@ -271,6 +302,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             child(p, "ln").and_then(|n| ctx.theme.stroke(n, None)),
         );
     }
+    content::draw_axis_titles(ctx, &mut out, &axis_titles, area, &base)?;
     let mut axes = BTreeMap::new();
     for axis in plot
         .children()
@@ -284,7 +316,14 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             continue;
         }
         if matches!(kind.tag_name().name(), "pieChart" | "doughnutChart") {
-            draw_pie(ctx, &mut out, *kind, &series[0], area, &base)?;
+            let count = if kind.tag_name().name() == "doughnutChart" {
+                series.len()
+            } else {
+                1
+            };
+            for (index, s) in series.iter().take(count).enumerate() {
+                draw_pie(ctx, &mut out, *kind, s, area, &base, [index, count])?;
+            }
             continue;
         }
         let own_axes: Vec<_> = children(*kind, "axId")
@@ -562,11 +601,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             }
             let connected = !smoothed && (!scatter || matches!(style, "line" | "lineMarker"));
             for (i, v) in s.values.iter().enumerate() {
-                let v = if val(chart, "dispBlanksAs", "gap") == "zero" {
-                    Some(v.unwrap_or(0.))
-                } else {
-                    *v
-                };
+                let v = *v;
                 let pair = v.and_then(|v| {
                     if scatter {
                         s.x_values.get(i).copied().flatten().map(|x| (x, v))
@@ -575,7 +610,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     }
                 });
                 let Some((x, mut v)) = pair else {
-                    if val(chart, "dispBlanksAs", "gap") == "span" {
+                    if content::blanks(chart, *kind) == "span" {
                         continue;
                     }
                     draw_series_path(
@@ -787,13 +822,17 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
 }
 
 fn cache(node: Node<'_, '_>) -> Result<Vec<Option<String>>> {
-    let data = ["numCache", "strCache", "numLit", "strLit"]
-        .iter()
-        .find_map(|name| descendant(node, name));
+    let data = if node.has_tag_name((content::C15, "dlblRangeCache")) {
+        Some(node)
+    } else {
+        ["numCache", "strCache", "numLit", "strLit"]
+            .iter()
+            .find_map(|name| descendant(node, name))
+    };
     let Some(data) = data else {
         return Ok(child(node, "v")
             .and_then(|n| n.text())
-            .map(|s| vec![Some(s.into())])
+            .map(|s| vec![Some(content::xstring(s))])
             .unwrap_or_default());
     };
     let mut out = Vec::new();
@@ -805,7 +844,13 @@ fn cache(node: Node<'_, '_>) -> Result<Vec<Option<String>>> {
         );
         let index = index as usize;
         out.resize(out.len().max(index + 1), None);
-        out[index] = child(p, "v").and_then(|n| n.text()).map(str::to_owned);
+        out[index] = child(p, "v").and_then(|n| n.text()).map(|s| {
+            if matches!(data.tag_name().name(), "numCache" | "numLit") {
+                s.into()
+            } else {
+                content::xstring(s)
+            }
+        });
     }
     let count = child(data, "ptCount")
         .map(|n| number(n, "val", 0.))
@@ -836,7 +881,7 @@ fn chart_percent(n: Node<'_, '_>, name: &str, default: f64) -> f64 {
 }
 fn flag(n: Node<'_, '_>, name: &str, default: bool) -> bool {
     child(n, name)
-        .map(|n| boolean(n, "val", default))
+        .map(|n| boolean(n, "val", true))
         .unwrap_or(default)
 }
 fn fill(ctx: &Context<'_>, n: Node<'_, '_>) -> Option<Brush> {
@@ -1116,7 +1161,10 @@ fn clip_polygon(mut points: Vec<[f64; 2]>, r: Rect) -> Vec<[f64; 2]> {
     points
 }
 fn text_style(ctx: &mut Context<'_>, n: Node<'_, '_>, base: &TextStyle) -> Result<TextStyle> {
-    if let Some(tx) = child(n, "txPr") {
+    if let Some(tx) = child(n, "tx")
+        .and_then(|tx| child(tx, "rich"))
+        .or_else(|| child(n, "txPr"))
+    {
         Ok(text::paragraphs(ctx, tx, &[], Some(base.clone()))?
             .into_iter()
             .flat_map(|p| p.runs)
@@ -1345,7 +1393,7 @@ fn data_label(
     let enabled = |key| {
         local
             .and_then(|n| child(n, key))
-            .map(|n| boolean(n, "val", false))
+            .map(|n| boolean(n, "val", true))
             .unwrap_or_else(|| flag(labels, key, false))
     };
     let mut parts = Vec::new();
@@ -1361,6 +1409,23 @@ fn data_label(
     if enabled("showPercent") && total > 0. {
         parts.push(format!("{:.0}%", v / total * 100.));
     }
+    let explicit = local.map(content::text).transpose()?.flatten();
+    let range = local
+        .and_then(|n| content::extension(n, "showDataLabelsRange"))
+        .or_else(|| content::extension(labels, "showDataLabelsRange"));
+    if explicit.is_none() && range.is_some_and(|n| boolean(n, "val", true)) {
+        if let Some(cached) = &s.range_labels {
+            if let Some(Some(value)) = cached.get(i) {
+                parts.push(value.clone());
+            }
+        } else {
+            ctx.issue(
+                "unsupported_pptx_chart",
+                "Data labels refer to a range without cached text.",
+            );
+        }
+    }
+    let value = explicit.unwrap_or_else(|| parts.join(" "));
     let style = text_style(ctx, labels, base)?;
     let style = text_style(ctx, local.unwrap_or(labels), &style)?;
     label(
@@ -1372,12 +1437,13 @@ fn data_label(
             width: 56.,
             height: style.size * 2.,
         },
-        &parts.join(" "),
+        &value,
         &style,
         "ctr",
     );
     Ok(())
 }
+#[allow(clippy::too_many_arguments)]
 fn draw_pie(
     ctx: &mut Context<'_>,
     out: &mut Vec<Element>,
@@ -1385,6 +1451,7 @@ fn draw_pie(
     s: &Series<'_>,
     area: Rect,
     base: &TextStyle,
+    [ring, count]: [usize; 2],
 ) -> Result<()> {
     let total: f64 = s.values.iter().flatten().map(|v| v.abs()).sum();
     if total == 0. {
@@ -1394,10 +1461,12 @@ fn draw_pie(
     let center = [area.x + area.width / 2., area.y + area.height / 2.];
     let mut angle = (value(kind, "firstSliceAng", 0.) - 90.).to_radians();
     let hole = if kind.tag_name().name() == "doughnutChart" {
-        chart_percent(kind, "holeSize", 50.).clamp(10., 90.) / 100.
+        chart_percent(kind, "holeSize", 50.).clamp(1., 90.) / 100.
     } else {
         0.
     };
+    let inner = hole + (1. - hole) * ring as f64 / count as f64;
+    let outer = hole + (1. - hole) * (ring + 1) as f64 / count as f64;
     for (i, v) in s.values.iter().enumerate() {
         let Some(v) = v else {
             continue;
@@ -1415,19 +1484,22 @@ fn draw_pie(
         ];
         let steps = (sweep.abs() / 0.035).ceil().max(1.) as usize;
         let mut points = Vec::new();
-        if hole == 0. {
+        if inner == 0. {
             points.push(center);
         }
         for j in 0..=steps {
             let a = angle + sweep * j as f64 / steps as f64;
-            points.push([center[0] + radius * a.cos(), center[1] + radius * a.sin()]);
+            points.push([
+                center[0] + radius * outer * a.cos(),
+                center[1] + radius * outer * a.sin(),
+            ]);
         }
-        if hole > 0. {
+        if inner > 0. {
             for j in (0..=steps).rev() {
                 let a = angle + sweep * j as f64 / steps as f64;
                 points.push([
-                    center[0] + radius * hole * a.cos(),
-                    center[1] + radius * hole * a.sin(),
+                    center[0] + radius * inner * a.cos(),
+                    center[1] + radius * inner * a.sin(),
                 ]);
             }
         }
@@ -1435,14 +1507,17 @@ fn draw_pie(
         let stroke = point
             .and_then(|n| shape_stroke(ctx, n))
             .or_else(|| Some(line_style(Brush::Solid { color: [255; 4] }, 1.)));
-        polyline(out, points, Some(point_fill(ctx, s, i, true)), stroke, true);
+        let vary = count == 1 && flag(kind, "varyColors", true);
+        polyline(out, points, Some(point_fill(ctx, s, i, vary)), stroke, true);
         let labels = child(s.node, "dLbls").or_else(|| child(kind, "dLbls"));
         let factor = if labels
             .is_some_and(|n| matches!(val(n, "dLblPos", "bestFit"), "outEnd" | "bestFit"))
         {
-            1.12
+            outer * 1.12
+        } else if inner > 0. {
+            (inner + outer) / 2.
         } else {
-            0.65
+            outer * 0.65
         };
         data_label(
             ctx,
