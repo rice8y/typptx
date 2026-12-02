@@ -340,7 +340,9 @@ pub(super) fn table(
             ensure!(count <= 1, "overlapping table grid");
             if count == 0 {
                 ensure!(
-                    layout.gutter_columns.contains(&column) || layout.gutter_rows.contains(&row),
+                    layout.gutter_columns.contains(&column)
+                        || layout.gutter_rows.contains(&row)
+                        || node.pages.len() > 1,
                     "incomplete table grid"
                 );
                 cells.push(TableCell {

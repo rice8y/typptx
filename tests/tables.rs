@@ -4,6 +4,9 @@ use std::{
 };
 use typptx::{ir::*, lower, pptx, world::CompilerWorld};
 
+#[path = "tables/layout.rs"]
+mod layout;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.typ");
@@ -138,6 +141,35 @@ fn fully_merged_cells_keep_hidden_tracks_and_all_four_borders() {
             .find(|n| n.tag_name().name() == tag)
             .unwrap();
         assert_eq!(edge.attribute("w"), Some("25400"), "{tag}");
+    }
+}
+
+#[test]
+fn merged_cells_keep_allocated_tracks_with_full_width_blocks() {
+    for direction in ["ltr", "rtl"] {
+        for inset in ["0pt", "(left:7pt,right:11pt,top:3pt,bottom:5pt)"] {
+            for (cols, rows, colspan, rowspan) in [
+                ("(90pt,120pt)", "(40pt,50pt)", 2, 2),
+                ("(90pt,120pt)", "90pt", 2, 1),
+                ("210pt", "(40pt,50pt)", 1, 2),
+            ] {
+                let p = compile(&format!(
+                    "#set text(dir:{direction})\n#align(left)[#table(columns:{cols},rows:{rows},stroke:none,inset:{inset},table.cell(colspan:{colspan},rowspan:{rowspan})[#block(width:100%,breakable:false)[Merged]])]"
+                ));
+                let t = tables(&p)[0];
+                near(t.bounds.x, 30.);
+                near(t.bounds.y, 30.);
+                near(t.bounds.width, 210.);
+                near(t.bounds.height, 90.);
+                assert_eq!(t.cells.len(), 1);
+                assert_eq!(
+                    (t.cells[0].column_span, t.cells[0].row_span),
+                    (colspan, rowspan)
+                );
+                assert_eq!(text(&t.cells[0]), "Merged");
+                xml(&p);
+            }
+        }
     }
 }
 
