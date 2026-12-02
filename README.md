@@ -84,6 +84,7 @@ Repeated backgrounds and decorations become shared PowerPoint slide masters, edi
 ## Limitations
 
 - Typst input pages must have the same dimensions. Fonts that are not embedded must be installed locally.
+- RTL text with kerning disabled can trigger an upstream Typst/Rustybuzz crash with some fonts.
 - Complex content may use separate objects or require `--allow-image-fallback` when exporting to PPTX.
 - Reflow can exceed a slide's height. Split the content or adjust the theme when compilation reports overflow.
 - Editable equations use Cambria Math. Matrix fences retain source dimensions with invisible sizing elements, but font variants and row spacing can still differ. After shrinking a matrix, its original minimum fence height remains until the equation is regenerated.
