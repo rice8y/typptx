@@ -127,6 +127,9 @@ impl Writer {
                 number(slide.width),
                 number(slide.height)
             ));
+            if index == 0 {
+                source.push_str(&super::math_settings_source(presentation));
+            }
             source.push_str(&format!(
                 "    #if self.subslide == 1 [#metadata(none)<slide-{}>]\n",
                 index + 1

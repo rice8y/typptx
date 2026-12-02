@@ -1,4 +1,10 @@
 //! Portable presentation model. All geometry uses typographic points (1/72 inch).
+mod math;
+
+pub use math::{
+    MathBinaryBreak, MathBreakTarget, MathExpr, MathJustification, MathSettings, MathSize,
+    MathStyle, MathSubtractionBreak,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -74,6 +80,9 @@ pub struct Run {
     /// Keep an inline equation inline even when it occupies a whole paragraph.
     #[serde(default)]
     pub math_inline: bool,
+    /// Office Math justification, independent of the surrounding prose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub math_justification: Option<MathJustification>,
     /// Unambiguous character advances from the source shaper, in em units.
     /// Empty for ligatures, reordered glyphs and other complex clusters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,124 +102,6 @@ pub struct TextAdvance {
     pub character: char,
     pub nominal: f64,
     pub shaped: f64,
-}
-
-/// Equations remain structured Office Math rather than positioned glyphs.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum MathExpr {
-    Text(String),
-    /// An alignment/spacer marker within a multiline equation array.
-    AlignPoint,
-    /// Hidden content whose full mathematical dimensions still occupy space.
-    Phantom {
-        body: Box<MathExpr>,
-    },
-    Sized {
-        body: Box<MathExpr>,
-        scale: f64,
-        /// Vertical offset as a fraction of the enclosing em.
-        #[serde(default)]
-        offset: f64,
-    },
-    Cancel {
-        body: Box<MathExpr>,
-        rising: bool,
-        falling: bool,
-        horizontal: bool,
-        vertical: bool,
-    },
-    Sequence(Vec<MathExpr>),
-    Rows(Vec<MathExpr>),
-    Fraction {
-        numerator: Box<MathExpr>,
-        denominator: Box<MathExpr>,
-        format: String,
-    },
-    Scripts {
-        base: Box<MathExpr>,
-        sub: Option<Box<MathExpr>>,
-        sup: Option<Box<MathExpr>>,
-    },
-    PreScripts {
-        base: Box<MathExpr>,
-        sub: Option<Box<MathExpr>>,
-        sup: Option<Box<MathExpr>>,
-    },
-    Bar {
-        body: Box<MathExpr>,
-        top: bool,
-    },
-    Group {
-        body: Box<MathExpr>,
-        character: String,
-        top: bool,
-    },
-    Root {
-        body: Box<MathExpr>,
-        index: Option<Box<MathExpr>>,
-    },
-    Delimiter {
-        open: String,
-        close: String,
-        body: Box<MathExpr>,
-        /// Minimum fence extents, in local em, captured from the source glyphs.
-        /// Native Office delimiters may grow further when their contents grow.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        min_size: Option<MathSize>,
-    },
-    /// Delimited expressions separated by a shared, vertically stretching glyph.
-    DelimitedParts {
-        open: String,
-        close: String,
-        separator: String,
-        parts: Vec<MathExpr>,
-    },
-    Matrix {
-        rows: Vec<Vec<MathExpr>>,
-        alignment: String,
-        /// Column boundaries with native stretching vertical separators.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        separators: Vec<usize>,
-    },
-    Styled {
-        body: Box<MathExpr>,
-        style: MathStyle,
-    },
-    Limits {
-        base: Box<MathExpr>,
-        sub: Option<Box<MathExpr>>,
-        sup: Option<Box<MathExpr>>,
-    },
-    /// A native Office n-ary operator. Its operand stays a sibling expression:
-    /// Typst has no operand boundary for an operator, so we do not invent one.
-    Operator {
-        character: String,
-        sub: Option<Box<MathExpr>>,
-        sup: Option<Box<MathExpr>>,
-        limits: bool,
-    },
-    Accent {
-        character: String,
-        body: Box<MathExpr>,
-    },
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct MathSize {
-    pub ascent: f64,
-    pub descent: f64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct MathStyle {
-    pub bold: bool,
-    pub italic: Option<bool>,
-    pub variant: Option<String>,
-    pub normal: bool,
-    /// Local equation paint, independent of the surrounding text run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Brush>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -629,6 +520,8 @@ pub struct Presentation {
     pub diagnostics: Vec<Diagnostic>,
     #[serde(default)]
     pub fonts: Vec<EmbeddedFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub math_settings: Option<MathSettings>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

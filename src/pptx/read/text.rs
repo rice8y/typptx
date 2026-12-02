@@ -229,6 +229,12 @@ fn paragraphs_with_reduction<'a>(
         {
             inline(ctx, node, &style, &run_defaults, &mut runs)?;
         }
+        let justification = math::justification(p)?;
+        for run in &mut runs {
+            if run.math.is_some() && !run.math_inline {
+                run.math_justification = Some(justification);
+            }
+        }
         if runs.is_empty() {
             let mut properties = run_defaults.clone();
             properties.extend(child(p, "endParaRPr"));
@@ -334,6 +340,7 @@ fn run(text: String, style: TextStyle) -> Run {
         hyperlink: None,
         math: None,
         math_inline: false,
+        math_justification: None,
         advances: Vec::new(),
         source_line: 0,
         source_width: None,

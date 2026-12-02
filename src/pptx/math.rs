@@ -4,6 +4,70 @@ use super::*;
 use ooxmlsdk::schemas::m;
 type Node = m::OfficeMathChoice;
 
+pub(super) const SETTINGS_URI: &str = "{4599F94E-CEE6-441E-89CC-EB005ECD8F06}";
+
+pub(super) fn document_properties(settings: MathSettings) -> Result<p::PresentationProperties> {
+    use ooxmlsdk::sdk::SdkType;
+
+    let properties = m::MathProperties {
+        xmlns: vec![ooxmlsdk::common::XmlNamespace::known(
+            ooxmlsdk::namespaces::XmlKnownNamespace::M,
+        )],
+        break_binary: Some(m::BreakBinary {
+            val: Some(enumeration(settings.break_binary.as_str())),
+        }),
+        break_binary_subtraction: Some(m::BreakBinarySubtraction {
+            val: enumeration(settings.break_subtraction.as_str()),
+        }),
+        ..Default::default()
+    };
+    // The SDK models a14:m only in paragraphs. MS-PPTX 2.2.8 also allows
+    // mathPr here, so only this outer wrapper uses the extension's XML slot.
+    let xml = format!(
+        "<a14:m xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\">{}</a14:m>",
+        properties.to_xml()?
+    );
+    let extension = p::PresentationPropertiesExtension {
+        uri: SETTINGS_URI.into(),
+        presentation_properties_extension_choice: Some(
+            p::PresentationPropertiesExtensionChoice::XmlAny(xml.into_bytes().into_boxed_slice()),
+        ),
+    };
+    let extensions = p::PresentationPropertiesExtensionList {
+        presentation_properties_extension: vec![extension],
+    };
+    Ok(p::PresentationProperties {
+        xmlns: super::namespaces(),
+        presentation_properties_extension_list: Some(extensions),
+        ..Default::default()
+    })
+}
+
+pub(super) fn paragraph(
+    expression: &MathExpr,
+    run: &Run,
+    justification: MathJustification,
+) -> m::Paragraph {
+    let equations = match expression {
+        MathExpr::Equations(equations) => equations.as_slice(),
+        expression => std::slice::from_ref(expression),
+    };
+    m::Paragraph {
+        xmlns: vec![ooxmlsdk::common::XmlNamespace::known(
+            ooxmlsdk::namespaces::XmlKnownNamespace::M,
+        )],
+        paragraph_properties: Some(Box::new(m::ParagraphProperties {
+            justification: Some(m::Justification {
+                val: enumeration(justification.as_str()),
+            }),
+        })),
+        paragraph_choice: equations
+            .iter()
+            .map(|expression| m::ParagraphChoice::OfficeMath(equation(expression, run)))
+            .collect(),
+    }
+}
+
 // OMML gives each argument position its own (identical) choice enum.
 macro_rules! argument {
     ($fn:ident,$ty:ident,$field:ident,$choice:ident) => {
@@ -65,6 +129,40 @@ pub(super) fn equation(expr: &MathExpr, run: &Run) -> m::OfficeMath {
         )],
         office_math_choice: expression(expr, run, &MathStyle::default(), false),
     }
+}
+
+fn with_break(
+    mut nodes: Vec<Node>,
+    align_at: Option<std::num::NonZeroU8>,
+    target: MathBreakTarget,
+) -> Vec<Node> {
+    let manual_break = m::Break {
+        align_at: align_at.map(|index| i64::from(index.get())),
+        ..Default::default()
+    };
+    if target == MathBreakTarget::Run
+        && let Some(Node::Run(run)) = nodes.first_mut()
+    {
+        run.math_run_properties
+            .get_or_insert_with(Default::default)
+            .r#break = Some(manual_break);
+        return nodes;
+    }
+    vec![Node::Box(Box::new(m::Box {
+        box_properties: Some(Box::new(m::BoxProperties {
+            operator_emulator: Some(m::OperatorEmulator {
+                val: Some(enumeration(match target {
+                    MathBreakTarget::Box {
+                        operator_emulator: false,
+                    } => "0",
+                    _ => "1",
+                })),
+            }),
+            r#break: Some(manual_break),
+            ..Default::default()
+        })),
+        base: base(nodes),
+    }))]
 }
 fn math_run(run: &Run) -> Run {
     let mut r = run.clone();
@@ -335,7 +433,12 @@ fn expression(expr: &MathExpr, run: &Run, style: &MathStyle, in_array: bool) -> 
                 .flat_map(|m| expression(m, run, style, in_array))
                 .collect();
         }
-        M::Rows(rows) => Node::EquationArray(Box::new(m::EquationArray {
+        M::Break {
+            body,
+            align_at,
+            target,
+        } => return with_break(child(body), *align_at, *target),
+        M::Rows(rows) | M::Equations(rows) => Node::EquationArray(Box::new(m::EquationArray {
             equation_array_properties: rows
                 .last()
                 .is_some_and(|r| matches!(r, M::Sized { .. }))

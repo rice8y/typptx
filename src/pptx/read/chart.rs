@@ -1134,6 +1134,7 @@ fn label(
         hyperlink: None,
         math: None,
         math_inline: false,
+        math_justification: None,
         advances: Vec::new(),
         source_line: 0,
         source_width: None,

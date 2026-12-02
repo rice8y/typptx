@@ -1,11 +1,45 @@
 use super::{brush, number, quote};
-use crate::ir::MathExpr as M;
+use crate::ir::{MathBreakTarget, MathExpr as M, MathJustification, Run};
 
-pub(super) fn expression(m: &M) -> String {
-    if let M::Rows(rows) = m {
-        rows_expression(rows)
+pub(super) fn equation(expr: &M, run: &Run) -> String {
+    let mut expression = expression(expr);
+    if let Some(justification) = run.math_justification {
+        expression = format!(
+            "#metadata((typptx: \"math-justification\", value: {}))/**/{expression}",
+            quote(justification.as_str())
+        );
+    }
+    let equation = if run.math_inline {
+        format!("${expression}$")
     } else {
-        nested(m)
+        format!("$ {expression} $")
+    };
+    let alignment = run
+        .math_justification
+        .filter(|_| !run.math_inline)
+        .map_or_else(String::new, |justification| {
+            let alignment = match justification {
+                MathJustification::Left => "left",
+                MathJustification::Right => "right",
+                MathJustification::Center | MathJustification::CenterGroup => "center",
+            };
+            format!("#show math.equation: set align({alignment});")
+        });
+    // Equation show rules override ordinary text and alignment wrappers.
+    format!(
+        "#context [#show math.equation: set text(font: ({}, \"New Computer Modern Math\"));{alignment}{equation}]",
+        quote(&run.style.font)
+    )
+}
+
+fn expression(m: &M) -> String {
+    match m {
+        M::Rows(rows) => rows_expression(rows),
+        M::Equations(rows) => format!(
+            "#metadata((typptx: \"math-equations\"))/**/{}",
+            rows_expression(rows)
+        ),
+        _ => nested(m),
     }
 }
 
@@ -25,6 +59,27 @@ fn nested(m: &M) -> String {
         M::Sequence(seq) => seq.iter().map(nested).collect::<Vec<_>>().join("/**/"),
         // An inner equation array is one operand, not a break in its parent.
         M::Rows(rows) => format!("lr({})", rows_expression(rows)),
+        M::Equations(rows) => rows_expression(rows),
+        // Paired markers retain the entire operand after edits. Box breaks stay
+        // box properties instead of becoming active run breaks in PowerPoint.
+        M::Break {
+            body,
+            align_at,
+            target,
+        } => format!(
+            "#metadata((typptx: \"math-break\", align-at: {}, box-operator: {}))/**/{}{}/**/#metadata((typptx: \"math-break-end\"))",
+            align_at.map_or_else(|| "none".into(), |n| n.to_string()),
+            match target {
+                MathBreakTarget::Run => "none".into(),
+                MathBreakTarget::Box { operator_emulator } => operator_emulator.to_string(),
+            },
+            if *target == MathBreakTarget::Run {
+                "std.linebreak()/**/"
+            } else {
+                ""
+            },
+            nested(body)
+        ),
         M::Fraction {
             numerator,
             denominator,

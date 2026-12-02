@@ -85,6 +85,14 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         slides: Vec::new(),
         diagnostics: Vec::new(),
         fonts: Vec::new(),
+        math_settings: related(&rels, "presProps")
+            .map(|path| -> Result<_> {
+                let xml = package.xml(&path)?;
+                let properties = parse(&xml)?;
+                math::settings(properties.root_element())
+            })
+            .transpose()?
+            .flatten(),
     };
     for (page, path) in slides.iter().enumerate() {
         let slide = read_slide(

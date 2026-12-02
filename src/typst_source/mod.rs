@@ -43,6 +43,19 @@ pub struct SourceBundle {
     pub assets: Vec<Asset>,
 }
 
+fn math_settings_source(presentation: &Presentation) -> String {
+    presentation
+        .math_settings
+        .as_ref()
+        .map_or_else(String::new, |settings| {
+            format!(
+                "#metadata((typptx: \"math-settings\", break-binary: {}, break-subtraction: {}))\n",
+                quote(settings.break_binary.as_str()),
+                quote(settings.break_subtraction.as_str())
+            )
+        })
+}
+
 /// Generate source without writing files. Media use the relative asset directory;
 /// Touying theme modules are emitted under `theme/`.
 pub fn write(presentation: &Presentation, asset_directory: &str) -> Result<SourceBundle> {
@@ -146,6 +159,9 @@ pub fn write_with_options(
                 number(slide.width),
                 number(slide.height)
             ));
+            if index == 0 && step_index == 0 {
+                source.push_str(&math_settings_source(presentation));
+            }
             if slide.animation.is_some() {
                 source.push_str(&format!(
                     "  #metadata((typptx: \"overlay\", step: {step_index}))\n"

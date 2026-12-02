@@ -361,12 +361,7 @@ fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
 pub(super) fn decorated_run(run: &Run, args: Vec<String>) -> String {
     let s = &run.style;
     let mut body = if let Some(m) = &run.math {
-        let expression = math::expression(m);
-        if run.math_inline {
-            format!("${expression}$")
-        } else {
-            format!("$ {expression} $")
-        }
+        math::equation(m, run)
     } else {
         run.text
             .split('\n')
@@ -385,14 +380,6 @@ pub(super) fn decorated_run(run: &Run, args: Vec<String>) -> String {
             Some("small") => format!("#smallcaps[{body}]"),
             _ => body,
         };
-    }
-    if run.math.is_some() {
-        // Equation's built-in show rule overrides ordinary text(font: ...).
-        // Scope the math font to this run, with an installed math-font fallback.
-        body = format!(
-            "#context [#show math.equation: set text(font: ({}, \"New Computer Modern Math\"));{body}]",
-            quote(&s.font)
-        );
     }
     if !args.is_empty() {
         body = format!("#text({})[{body}]", args.join(", "));
