@@ -23,9 +23,9 @@ fn body(content: &str) -> String {
 
 #[test]
 fn inherited_kerning_and_baseline_use_the_final_run_size() {
-    for size in [1200, 3600] {
+    for size in [800, 1199, 1200, 2400, 3600, 4800] {
         for (kern, expected) in [
-            ("", false),
+            ("", size >= 1200),
             (" kern=\"0\"", false),
             (" kern=\"3000\"", size >= 3000),
         ] {
@@ -43,6 +43,25 @@ fn inherited_kerning_and_baseline_use_the_final_run_size() {
             assert_eq!(s.kerning, expected);
         }
     }
+}
+
+#[test]
+fn default_kerning_uses_twelve_points_for_plain_runs_and_empty_paragraphs() {
+    for size in [800, 1199, 1200, 2400, 4800] {
+        for content in [
+            format!("<a:r><a:rPr sz=\"{size}\"/><a:t>AVAV</a:t></a:r>"),
+            format!("<a:endParaRPr sz=\"{size}\"/>"),
+        ] {
+            let p = pptx::read(&fixture(&body(&format!("<a:p>{content}</a:p>")), vec![])).unwrap();
+            assert_eq!(runs(&p)[0].style.kerning, size >= 1200);
+        }
+    }
+    let p = pptx::read(&fixture(
+        &body("<a:p><a:r><a:t>AVAV</a:t></a:r></a:p>"),
+        vec![],
+    ))
+    .unwrap();
+    assert!(runs(&p)[0].style.kerning);
 }
 
 #[test]

@@ -195,6 +195,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
     }
     let mut base = text::base_style(ctx);
     base.size = 10.;
+    base.kerning = false;
     base.color = [89, 89, 89, 255];
     base = text_style(ctx, root, &base)?;
     let first_series = groups.iter().flat_map(|(_, s)| s).next().unwrap();
@@ -1165,7 +1166,17 @@ fn text_style(ctx: &mut Context<'_>, n: Node<'_, '_>, base: &TextStyle) -> Resul
         .and_then(|tx| child(tx, "rich"))
         .or_else(|| child(n, "txPr"))
     {
-        Ok(text::paragraphs(ctx, tx, &[], Some(base.clone()))?
+        // Keep inherited run properties available until the label's final
+        // size is known, including explicit kerning thresholds from the chart.
+        let mut defaults: Vec<_> = n
+            .ancestors()
+            .skip(1)
+            .filter_map(|n| child(n, "txPr"))
+            .filter_map(|tx| child(tx, "p"))
+            .filter_map(|p| child(p, "pPr"))
+            .collect();
+        defaults.reverse();
+        Ok(text::paragraphs(ctx, tx, &defaults, Some(base.clone()))?
             .into_iter()
             .flat_map(|p| p.runs)
             .next()

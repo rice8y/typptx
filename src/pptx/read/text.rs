@@ -14,7 +14,7 @@ pub(super) fn base_style(ctx: &Context<'_>) -> TextStyle {
         pitch_family: 0,
         size: 18.,
         baseline: 0.,
-        kerning: false,
+        kerning: true,
         letter_spacing: 0.,
         bold: false,
         italic: false,
@@ -463,15 +463,14 @@ fn resolve_style(
         apply_style(ctx, &mut style, *p);
     }
     // Relative values remain unresolved until the most specific size is known.
-    if let Some(p) = properties
+    let threshold = properties
         .iter()
         .rev()
         .find(|p| p.attribute("kern").is_some())
-    {
-        let threshold = number(*p, "kern", 0.) / 100.;
-        // Keep the existing explicit-zero behavior; omission disables kerning.
-        style.kerning = threshold > 0. && threshold <= style.size;
-    }
+        .map_or(12., |p| number(*p, "kern", 0.) / 100.);
+    // PowerPoint uses a 12 pt threshold when kern is absent. An explicit zero
+    // disables kerning; both decisions use the final nominal run size.
+    style.kerning = threshold > 0. && threshold <= style.size;
     if let Some(p) = properties
         .iter()
         .rev()

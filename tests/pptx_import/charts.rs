@@ -29,6 +29,59 @@ fn rich(value: &str) -> String {
     )
 }
 
+fn all_runs(p: &Presentation) -> Vec<&Run> {
+    elements(p)
+        .into_iter()
+        .filter_map(|e| match e {
+            Element::Text(t) => Some(t),
+            _ => None,
+        })
+        .flat_map(|t| &t.paragraphs)
+        .flat_map(|p| &p.runs)
+        .collect()
+}
+
+#[test]
+fn chart_kerning_defaults_and_inherited_thresholds_use_label_size() {
+    let tx = |props: &str| {
+        format!(
+            "<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr {props}/></a:pPr><a:endParaRPr/></a:p></c:txPr>"
+        )
+    };
+    for size in [800, 1200, 2400] {
+        for (kern, threshold) in [("", 1200), (" kern=\"0\"", 0), (" kern=\"2000\"", 2000)] {
+            let p = read(
+                &format!(
+                    "<c:barChart>{}{IDS}</c:barChart>{}",
+                    series(""),
+                    AXES.replace(
+                        "<c:valAx>",
+                        &format!("<c:valAx>{}", tx(&format!("sz=\"{size}\"")))
+                    )
+                ),
+                "",
+                &tx(&format!("sz=\"1000\"{kern}")),
+            );
+            let label = all_runs(&p).into_iter().find(|r| r.text == "0").unwrap();
+            assert_eq!(label.style.size, size as f64 / 100.);
+            assert_eq!(
+                label.style.kerning,
+                threshold > 0 && size >= threshold,
+                "{size} {kern}"
+            );
+        }
+    }
+    let p = read(
+        &format!("<c:barChart>{}{IDS}</c:barChart>{AXES}", series("")),
+        "",
+        "",
+    );
+    for run in all_runs(&p) {
+        assert_eq!(run.style.size, 10.);
+        assert!(!run.style.kerning);
+    }
+}
+
 #[test]
 fn chart_boolean_elements_default_to_true_only_when_present() {
     for key in ["showVal", "varyColors", "delete", "date1904", "noEndCap"] {
