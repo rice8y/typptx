@@ -5,6 +5,7 @@ mod geometry;
 mod inheritance;
 mod line_ends;
 mod math;
+mod mce;
 mod metafile;
 mod package;
 mod picture_effects;
@@ -30,13 +31,19 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
     let xml = package.xml(&path)?;
     let doc = parse(&xml)?;
     ensure!(
-        doc.root_element().tag_name().name() == "presentation",
+        supported_element(doc.root_element())
+            && doc.root_element().tag_name().name() == "presentation",
         "package is not a PowerPoint presentation"
     );
     let rels = package.relationships(&path)?;
-    let size = child(doc.root_element(), "sldSz").context("presentation has no slide size")?;
-    let width = number(size, "cx", 0.) / 12700.;
-    let height = number(size, "cy", 0.) / 12700.;
+    let (width, height) = child(doc.root_element(), "sldSz")
+        .map(|size| {
+            (
+                number(size, "cx", 0.) / 12700.,
+                number(size, "cy", 0.) / 12700.,
+            )
+        })
+        .unwrap_or((720., 540.));
     ensure!(
         width > 0. && height > 0. && width < 100_000. && height < 100_000.,
         "invalid slide dimensions"
@@ -47,7 +54,7 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         let id = rel_id(slide, "id").context("slide has no relationship ID")?;
         let rel = rels.get(id).context("slide relationship is missing")?;
         ensure!(
-            !rel.external && rel.kind.ends_with("/slide"),
+            !rel.external && rel.is_type("slide"),
             "invalid slide relationship {id}"
         );
         slides.push(rel.target.clone());
@@ -212,6 +219,33 @@ impl Context<'_> {
             || properties
                 .iter()
                 .any(|p| child(*p, "scene3d").is_some() || child(*p, "sp3d").is_some())
+        {
+            self.effect_issue();
+        }
+    }
+    fn check_property_effects(&mut self, properties: &[Node<'_, '_>]) {
+        let effects = properties
+            .iter()
+            .rev()
+            .find_map(|p| child(*p, "effectLst").or_else(|| child(*p, "effectDag")));
+        let extrusion = properties
+            .iter()
+            .rev()
+            .find_map(|p| child(*p, "sp3d").or_else(|| child(*p, "flatTx")));
+        if effects.is_some_and(|n| n.children().any(|n| n.is_element()))
+            || extrusion.is_some_and(|n| n.tag_name().name() == "sp3d")
+            || properties
+                .iter()
+                .any(|p| child(*p, "scene3d").is_some() || child(*p, "cell3D").is_some())
+        {
+            self.effect_issue();
+        }
+    }
+    fn effect_issue(&mut self) {
+        if !self
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "pptx_effects" && d.source_id == self.source)
         {
             self.issue("pptx_effects", "Shadows, glow, and 3D effects are not imported into Typst; underlying content is retained without those effects.");
         }
@@ -398,6 +432,9 @@ fn read_slide(
     };
     for part in [Some(root), layout, master].into_iter().flatten() {
         if let Some(background) = child(part, "cSld").and_then(|n| child(n, "bg")) {
+            if let Some(properties) = child(background, "bgPr") {
+                ctx.check_property_effects(&[properties]);
+            }
             if let Some(fill) = child(background, "bgPr").and_then(|n| child(n, "blipFill")) {
                 let bounds = Rect {
                     x: 0.,
@@ -548,33 +585,9 @@ fn read_elements<'a>(
 ) -> Result<()> {
     ensure!(depth < 64, "PPTX group nesting exceeds 64 levels");
     for node in tree.children().filter(|n| n.is_element()) {
-        if matches!(node.tag_name().name(), "nvGrpSpPr" | "grpSpPr" | "extLst") {
-            continue;
-        }
-        if node.tag_name().name() == "AlternateContent" {
-            let branch = children(node, "Choice")
-                .find(|n| {
-                    n.children().any(|c| {
-                        matches!(c.tag_name().name(), "sp" | "pic" | "grpSp" | "graphicFrame")
-                    })
-                })
-                .or_else(|| child(node, "Fallback"));
-            if let Some(branch) = branch {
-                read_elements(
-                    ctx,
-                    branch,
-                    ancestors,
-                    text_roots,
-                    templates,
-                    depth + 1,
-                    out,
-                )?;
-            } else {
-                ctx.issue(
-                    "unsupported_pptx_object",
-                    "Unsupported alternate content without a usable fallback",
-                );
-            }
+        if supported_element(node)
+            && matches!(node.tag_name().name(), "nvGrpSpPr" | "grpSpPr" | "extLst")
+        {
             continue;
         }
         let properties = node
@@ -633,14 +646,22 @@ fn read_element<'a>(
     depth: usize,
 ) -> Result<Vec<Element>> {
     let name = node.tag_name().name();
+    ensure!(
+        supported_element(node),
+        "unsupported slide object namespace: {:?}",
+        node.tag_name().namespace()
+    );
     ctx.check_effects(layers);
     if name == "grpSp" {
-        if !node.children().any(|n| {
-            matches!(
-                n.tag_name().name(),
-                "sp" | "pic" | "grpSp" | "cxnSp" | "graphicFrame" | "AlternateContent"
-            )
-        }) {
+        let mut elements = Vec::new();
+        let record_targets = ctx.record_targets;
+        let source = ctx.source.clone();
+        ctx.record_targets = false;
+        let result = read_elements(ctx, node, &[], text_roots, false, depth + 1, &mut elements);
+        ctx.record_targets = record_targets;
+        ctx.source = source;
+        result?;
+        if elements.is_empty() {
             return Ok(Vec::new());
         }
         let props = child(node, "grpSpPr").context("group has no properties")?;
@@ -649,8 +670,8 @@ fn read_element<'a>(
         let off = child(transform, "chOff").context("group has no child offset")?;
         let ext = child(transform, "chExt").context("group has no child extent")?;
         let mut content_bounds = Rect {
-            x: number(off, "x", 0.) / 12700.,
-            y: number(off, "y", 0.) / 12700.,
+            x: coordinate(off, "x", 0.),
+            y: coordinate(off, "y", 0.),
             width: number(ext, "cx", 0.) / 12700.,
             height: number(ext, "cy", 0.) / 12700.,
         };
@@ -673,12 +694,6 @@ fn read_element<'a>(
             content_bounds.width > 0. && content_bounds.height > 0.,
             "group child extent must be positive"
         );
-        let mut elements = Vec::new();
-        let record_targets = ctx.record_targets;
-        ctx.record_targets = false;
-        let result = read_elements(ctx, node, &[], text_roots, false, depth + 1, &mut elements);
-        ctx.record_targets = record_targets;
-        result?;
         return Ok(vec![Element::Group(transforms::group(ObjectGroup {
             bounds,
             content_bounds,

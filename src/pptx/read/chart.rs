@@ -28,7 +28,7 @@ pub(super) fn read(
     let id = rel_id(reference, "id").context("chart has no relationship ID")?;
     let rel = ctx.rels.get(id).context("chart relationship is missing")?;
     ensure!(
-        !rel.external && rel.kind.ends_with("/chart"),
+        !rel.external && rel.is_type("chart"),
         "invalid chart relationship"
     );
     let xml = ctx.package.xml(&rel.target)?;
@@ -537,7 +537,7 @@ pub(super) fn read(
                 );
             }
         }
-        let gap = value(*kind, "gapWidth", 150.) / 100.;
+        let gap = chart_percent(*kind, "gapWidth", 150.) / 100.;
         let mut positives = vec![0.; n];
         let mut negatives = vec![0.; n];
         let mut annotations = Vec::new();
@@ -815,6 +815,13 @@ fn val<'a>(n: Node<'a, 'a>, name: &str, default: &'a str) -> &'a str {
 fn value(n: Node<'_, '_>, name: &str, default: f64) -> f64 {
     child(n, name)
         .map(|n| number(n, "val", default))
+        .unwrap_or(default)
+}
+fn chart_percent(n: Node<'_, '_>, name: &str, default: f64) -> f64 {
+    child(n, name)
+        .and_then(|n| n.attribute("val"))
+        .and_then(|s| s.trim().trim_end_matches('%').parse::<f64>().ok())
+        .filter(|v| v.is_finite())
         .unwrap_or(default)
 }
 fn flag(n: Node<'_, '_>, name: &str, default: bool) -> bool {
@@ -1376,7 +1383,7 @@ fn draw_pie(
     let center = [area.x + area.width / 2., area.y + area.height / 2.];
     let mut angle = (value(kind, "firstSliceAng", 0.) - 90.).to_radians();
     let hole = if kind.tag_name().name() == "doughnutChart" {
-        value(kind, "holeSize", 50.).clamp(10., 90.) / 100.
+        chart_percent(kind, "holeSize", 50.).clamp(10., 90.) / 100.
     } else {
         0.
     };

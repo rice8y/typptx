@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::{
     collections::BTreeMap,
@@ -7,6 +7,10 @@ use std::{
 
 const MAX_PART: u64 = 64 * 1024 * 1024;
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
+const RELATIONSHIP_NAMESPACES: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships",
+];
 
 pub(super) struct Package {
     parts: BTreeMap<String, Vec<u8>>,
@@ -17,6 +21,14 @@ pub(super) struct Relationship {
     pub kind: String,
     pub target: String,
     pub external: bool,
+}
+
+impl Relationship {
+    pub fn is_type(&self, kind: &str) -> bool {
+        RELATIONSHIP_NAMESPACES
+            .iter()
+            .any(|ns| self.kind.strip_prefix(ns).and_then(|s| s.strip_prefix('/')) == Some(kind))
+    }
 }
 
 pub(super) type Relationships = BTreeMap<String, Relationship>;
@@ -38,10 +50,18 @@ impl Package {
                 continue;
             }
             let name = entry.name().to_owned();
-            ensure!(
-                !name.starts_with('/') && normalize("", &name)? == name,
-                "invalid PPTX part name: {name}"
-            );
+            if name
+                .strip_prefix("[trash]/")
+                .and_then(|s| s.strip_suffix(".dat"))
+                .is_some_and(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                continue;
+            }
+            let key = if name == "[Content_Types].xml" {
+                name.to_ascii_lowercase()
+            } else {
+                part_key(&name)?
+            };
             ensure!(entry.size() <= MAX_PART, "PPTX part exceeds 64 MiB: {name}");
             let mut data = Vec::new();
             entry.by_ref().take(MAX_PART + 1).read_to_end(&mut data)?;
@@ -52,7 +72,7 @@ impl Package {
             total += data.len() as u64;
             ensure!(total <= MAX_PACKAGE, "expanded PPTX exceeds 256 MiB");
             ensure!(
-                parts.insert(name.clone(), data).is_none(),
+                parts.insert(key, data).is_none(),
                 "duplicate PPTX part: {name}"
             );
         }
@@ -61,12 +81,17 @@ impl Package {
 
     pub fn data(&self, path: &str) -> Result<&[u8]> {
         self.parts
-            .get(path)
+            .get(&path.to_ascii_lowercase())
             .map(Vec::as_slice)
             .with_context(|| format!("missing PPTX part: {path}"))
     }
 
     pub fn xml(&self, path: &str) -> Result<String> {
+        super::mce::preprocess(self.xml_text(path)?)
+            .with_context(|| format!("invalid XML part: {path}"))
+    }
+
+    fn xml_text(&self, path: &str) -> Result<String> {
         let data = self.data(path)?;
         ensure!(
             data.len() <= 16 * 1024 * 1024,
@@ -100,7 +125,7 @@ impl Package {
         } else {
             format!("{dir}/_rels/{name}.rels")
         };
-        if !self.parts.contains_key(&path) {
+        if !self.parts.contains_key(&path.to_ascii_lowercase()) {
             return Ok(BTreeMap::new());
         }
         let xml = self.xml(&path)?;
@@ -119,7 +144,7 @@ impl Package {
             let target = if external {
                 target.into()
             } else {
-                normalize(dir, &decode_uri(target)?)?
+                resolve_target(part, target)?
             };
             ensure!(
                 out.insert(
@@ -140,7 +165,7 @@ impl Package {
 
 pub(super) fn related(rels: &Relationships, kind: &str) -> Option<String> {
     rels.values()
-        .find(|r| !r.external && r.kind.rsplit('/').next() == Some(kind))
+        .find(|r| !r.external && r.is_type(kind))
         .map(|r| r.target.clone())
 }
 
@@ -160,17 +185,25 @@ pub(super) fn children<'a, 'b>(
     name: &'a str,
 ) -> impl Iterator<Item = Node<'a, 'b>> {
     node.children()
-        .filter(move |n| n.is_element() && n.tag_name().name() == name)
+        .filter(move |n| supported_element(*n) && n.tag_name().name() == name)
+}
+
+pub(super) fn supported_element(node: Node<'_, '_>) -> bool {
+    node.is_element()
+        && node
+            .tag_name()
+            .namespace()
+            .is_none_or(super::mce::understood)
 }
 
 pub(super) fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
     node.children()
-        .find(|n| n.is_element() && n.tag_name().name() == name)
+        .find(|n| supported_element(*n) && n.tag_name().name() == name)
 }
 
 pub(super) fn descendant<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
     node.descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == name)
+        .find(|n| supported_element(*n) && n.tag_name().name() == name)
 }
 
 pub(super) fn rel_id<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
@@ -178,81 +211,145 @@ pub(super) fn rel_id<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
         .find(|a| {
             a.name() == name
                 && a.namespace()
-                    .is_some_and(|ns| ns.ends_with("/relationships"))
+                    .is_some_and(|ns| RELATIONSHIP_NAMESPACES.contains(&ns))
         })
         .map(|a| a.value())
 }
 
 pub(super) fn number(node: Node<'_, '_>, name: &str, default: f64) -> f64 {
+    node.attribute(name).and_then(scalar).unwrap_or(default)
+}
+
+fn scalar(value: &str) -> Option<f64> {
+    value
+        .trim_matches([' ', '\t', '\r', '\n'])
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+// Coordinates use EMU; text spacing uses hundredths of a point. Only
+// schema types that include ST_UniversalMeasure accept explicit units.
+pub(super) fn measure(value: &str, units_per_point: f64) -> Option<f64> {
+    let value = value.trim_matches([' ', '\t', '\r', '\n']);
+    for (suffix, factor) in [
+        ("pt", 1.),
+        ("in", 72.),
+        ("cm", 72. / 2.54),
+        ("mm", 72. / 25.4),
+        ("pc", 12.),
+        ("pi", 12.),
+    ] {
+        if let Some(value) = value.strip_suffix(suffix) {
+            return scalar(value).map(|n| n * factor).filter(|v| v.is_finite());
+        }
+    }
+    scalar(value).map(|n| n / units_per_point)
+}
+
+pub(super) fn coordinate(node: Node<'_, '_>, name: &str, default: f64) -> f64 {
     node.attribute(name)
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|x| x.is_finite())
+        .and_then(|s| measure(s, 12700.))
         .unwrap_or(default)
 }
 
 pub(super) fn boolean(node: Node<'_, '_>, name: &str, default: bool) -> bool {
-    node.attribute(name)
-        .map_or(default, |v| matches!(v, "1" | "true" | "on"))
+    node.attribute(name).map_or(default, |v| {
+        matches!(v.trim_matches([' ', '\t', '\r', '\n']), "1" | "true" | "on")
+    })
 }
 
 pub(super) fn percent(node: Node<'_, '_>, name: &str, default: f64) -> f64 {
     node.attribute(name)
         .and_then(|s| {
+            let s = s.trim_matches([' ', '\t', '\r', '\n']);
             if let Some(s) = s.strip_suffix('%') {
-                s.parse::<f64>().ok().map(|v| v / 100.)
+                scalar(s).map(|v| v / 100.)
             } else {
-                s.parse::<f64>().ok().map(|v| v / 100_000.)
+                scalar(s).map(|v| v / 100_000.)
             }
         })
         .filter(|x| x.is_finite())
         .unwrap_or(default)
 }
 
-fn decode_uri(value: &str) -> Result<String> {
+// OPC retains ASCII escapes in ZIP names and decodes only non-ASCII characters.
+fn decode_path(value: &str) -> Result<String> {
     let mut out = Vec::new();
     let mut bytes = value.bytes();
     while let Some(byte) = bytes.next() {
         if byte == b'%' {
-            let hi = bytes
-                .next()
-                .and_then(|b| (b as char).to_digit(16))
-                .context("invalid relationship URI escape")?;
-            let lo = bytes
-                .next()
-                .and_then(|b| (b as char).to_digit(16))
-                .context("invalid relationship URI escape")?;
-            out.push((16 * hi + lo) as u8);
+            let hi = bytes.next().context("invalid package URI escape")?;
+            let lo = bytes.next().context("invalid package URI escape")?;
+            let decoded = (hi as char)
+                .to_digit(16)
+                .zip((lo as char).to_digit(16))
+                .map(|(h, l)| (16 * h + l) as u8)
+                .context("invalid package URI escape")?;
+            if decoded.is_ascii() {
+                out.extend_from_slice(&[b'%', hi, lo]);
+            } else {
+                out.push(decoded);
+            }
         } else {
             out.push(byte);
         }
     }
-    String::from_utf8(out).context("relationship URI is not UTF-8")
+    let path = String::from_utf8(out).context("package URI is not UTF-8")?;
+    ensure!(
+        path.chars().all(|c| c.is_ascii_alphanumeric()
+            || "-._~!$&'()*+,;=:@/%".contains(c)
+            || matches!(c as u32, 0xA0..=0xD7FF | 0xF900..=0xFDCF | 0xFDF0..=0xFFEF | 0xE1000..=0xEFFFD)
+            || ((0x10000..=0xDFFFD).contains(&(c as u32)) && c as u32 & 0xFFFF <= 0xFFFD)),
+        "invalid package URI path: {value}"
+    );
+    Ok(path)
 }
 
-fn normalize(base: &str, target: &str) -> Result<String> {
+fn part_key(name: &str) -> Result<String> {
+    let path = decode_path(name)?;
     ensure!(
-        !target.contains(['\\', '\0', '?', '#']),
+        path.split('/').all(|s| !s.is_empty() && !s.ends_with('.')),
+        "invalid PPTX part name: {name}"
+    );
+    for (i, _) in path.match_indices('%') {
+        let byte = u8::from_str_radix(&path[i + 1..i + 3], 16)?;
+        ensure!(
+            !byte.is_ascii_alphanumeric() && !b"-._~/\\".contains(&byte),
+            "invalid escape in PPTX part name: {name}"
+        );
+    }
+    Ok(path.to_ascii_lowercase())
+}
+
+fn resolve_target(base: &str, target: &str) -> Result<String> {
+    ensure!(
+        !target.starts_with("//") && !target.split('/').next().unwrap_or("").contains(':'),
         "invalid internal relationship target: {target}"
     );
-    let mut parts: Vec<_> = if target.starts_with('/') {
-        Vec::new()
+    let target = decode_path(target)?;
+    let path = if target.is_empty() {
+        base.to_owned()
+    } else if let Some(path) = target.strip_prefix('/') {
+        path.to_owned()
+    } else if let Some((dir, _)) = base.rsplit_once('/') {
+        format!("{dir}/{target}")
     } else {
-        base.split('/').filter(|p| !p.is_empty()).collect()
+        target
     };
-    for part in target.split('/') {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
         match part {
-            "" | "." => {}
+            "." => {}
             ".." => {
-                if parts.pop().is_none() {
-                    bail!("relationship escapes the PPTX package: {target}");
-                }
+                // RFC 3986 removes parent segments even at the package root.
+                parts.pop();
             }
-            _ => {
-                ensure!(!part.contains(':'), "invalid package path: {target}");
-                parts.push(part);
-            }
+            _ => parts.push(part),
         }
     }
-    ensure!(!parts.is_empty(), "empty relationship target");
-    Ok(parts.join("/"))
+    if path.ends_with("/.") || path.ends_with("/..") {
+        parts.push("");
+    }
+    part_key(&parts.join("/"))
 }

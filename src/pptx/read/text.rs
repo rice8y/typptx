@@ -90,7 +90,7 @@ pub(super) fn block<'a>(
             if let Some(p) = child(body, "bodyPr") {
                 for (i, key) in ["tIns", "rIns", "bIns", "lIns"].iter().enumerate() {
                     if p.attribute(*key).is_some() {
-                        inset[i] = number(p, key, 0.) / 12700.;
+                        inset[i] = coordinate(p, key, 0.);
                     }
                 }
                 if let Some(v) = p.attribute("wrap") {
@@ -141,6 +141,12 @@ pub(super) fn block<'a>(
             .is_none_or(|v| matches!(v, "horz" | "vert" | "vert270")),
         "unsupported vertical text orientation"
     );
+    ctx.check_property_effects(
+        &layers
+            .iter()
+            .filter_map(|n| child(*n, "txBody").and_then(|b| child(b, "bodyPr")))
+            .collect::<Vec<_>>(),
+    );
     let paragraphs =
         paragraphs_with_reduction(ctx, body, &styles, Some(base), line_space_reduction)?;
     let placeholder = (role != "other").then(|| role.to_owned());
@@ -177,6 +183,9 @@ pub(super) fn paragraphs<'a>(
     defaults: &[Node<'a, 'a>],
     base: Option<TextStyle>,
 ) -> Result<Vec<Paragraph>> {
+    if let Some(properties) = child(body, "bodyPr") {
+        ctx.check_property_effects(&[properties]);
+    }
     paragraphs_with_reduction(ctx, body, defaults, base, 0.)
 }
 
@@ -212,14 +221,18 @@ fn paragraphs_with_reduction<'a>(
                 apply_style(ctx, &mut style, r);
             }
         }
+        let run_defaults: Vec<_> = props.iter().filter_map(|p| child(*p, "defRPr")).collect();
         let mut runs = Vec::new();
         for node in p
             .children()
             .filter(|n| n.is_element() && !matches!(n.tag_name().name(), "pPr" | "endParaRPr"))
         {
-            inline(ctx, node, &style, &mut runs)?;
+            inline(ctx, node, &style, &run_defaults, &mut runs)?;
         }
         if runs.is_empty() {
+            let mut properties = run_defaults.clone();
+            properties.extend(child(p, "endParaRPr"));
+            ctx.check_property_effects(&properties);
             if let Some(end) = child(p, "endParaRPr") {
                 apply_style(ctx, &mut style, end);
             }
@@ -283,7 +296,7 @@ fn paragraphs_with_reduction<'a>(
             }
             if let Some(tabs) = child(*prop, "tabLst") {
                 paragraph.tab_stops = children(tabs, "tab")
-                    .map(|t| number(t, "pos", 0.) / 12700.)
+                    .map(|t| coordinate(t, "pos", 0.))
                     .collect();
                 if children(tabs, "tab").next().is_some() {
                     ctx.issue(
@@ -331,8 +344,22 @@ fn inline(
     ctx: &mut Context<'_>,
     node: Node<'_, '_>,
     base: &TextStyle,
+    defaults: &[Node<'_, '_>],
     out: &mut Vec<Run>,
 ) -> Result<()> {
+    if !supported_element(node) {
+        ctx.issue(
+            "unsupported_pptx_text",
+            format!(
+                "Unsupported text namespace: {:?}",
+                node.tag_name().namespace()
+            ),
+        );
+        return Ok(());
+    }
+    let mut properties = defaults.to_vec();
+    properties.extend(child(node, "rPr"));
+    ctx.check_property_effects(&properties);
     match node.tag_name().name() {
         "r" | "fld" => {
             let mut style = base.clone();
@@ -404,14 +431,6 @@ fn inline(
                 ctx.issue("unsupported_pptx_math", "Unrecognized Office Math wrapper");
             }
         }
-        "AlternateContent" => {
-            let branch = child(node, "Choice").or_else(|| child(node, "Fallback"));
-            if let Some(branch) = branch {
-                for n in branch.children().filter(|n| n.is_element()) {
-                    inline(ctx, n, base, out)?;
-                }
-            }
-        }
         _ => ctx.issue(
             "unsupported_pptx_text",
             format!("Unknown text content: {}", node.tag_name().name()),
@@ -440,7 +459,10 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
         style.kerning = number(p, "kern", 0.) > 0. && number(p, "kern", 0.) / 100. <= style.size;
     }
     if p.attribute("spc").is_some() {
-        style.letter_spacing = number(p, "spc", 0.) / 100.;
+        style.letter_spacing = p
+            .attribute("spc")
+            .and_then(|s| measure(s, 100.))
+            .unwrap_or(0.);
     }
     if p.attribute("baseline").is_some() {
         style.baseline = percent(p, "baseline", 0.) * style.size;
