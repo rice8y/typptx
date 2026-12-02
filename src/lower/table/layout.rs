@@ -52,6 +52,9 @@ fn table_bounds(
         .layout
         .map(|(_, b)| b)
         .ok_or_else(|| anyhow!("table has no layout frame"))?;
+    if np.exact_table_region {
+        return Ok(bounds);
+    }
     let cells: Vec<_> = cells
         .iter()
         .copied()
@@ -176,17 +179,21 @@ pub fn resolve(capture: &Capture, idx: usize, page: usize) -> Result<Layout> {
                 .ok_or_else(|| anyhow!("table cell exceeds the resolved row tracks"))
         })
         .collect::<Result<_>>()?;
-    // A continued rowspan can be the only cell in later regions. Typst then
-    // ends the frame at that cell's right edge, omitting trailing columns.
-    // Keep preceding columns: a continuation in column 2 still has its original
-    // horizontal offset from the table's origin.
-    let column_end = cells
-        .iter()
-        .map(|&n| {
-            (field(capture, n, "x", 0) + field(capture, n, "colspan", 1)) * factor - (factor - 1)
-        })
-        .max()
-        .unwrap();
+    // The allocated region retains every column, even when a continued
+    // rowspan is the only cell on a later page. Keep those empty tracks so
+    // physical positions and logical column indices stay consistent.
+    let column_end = if np.exact_table_region {
+        grid.cols.len()
+    } else {
+        cells
+            .iter()
+            .map(|&n| {
+                (field(capture, n, "x", 0) + field(capture, n, "colspan", 1)) * factor
+                    - (factor - 1)
+            })
+            .max()
+            .unwrap()
+    };
     let col_sizing = grid
         .cols
         .get(..column_end)

@@ -39,6 +39,10 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
     };
     let columns = table.column_widths.len();
     let props = child(node, "tblPr");
+    let rtl = props.is_some_and(|p| boolean(p, "rtl", false));
+    if rtl {
+        table.column_widths.reverse();
+    }
     if let Some(props) = props {
         ctx.check_property_effects(&[props]);
     }
@@ -214,7 +218,11 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                     ),
                 }
             }
-            for col in c..c + cs {
+            // IR tracks are always physical, from left to right. DrawingML
+            // stores RTL cells in the opposite order; cell margins and named
+            // left/right borders still refer to their physical sides.
+            let column = if rtl { columns - c - cs } else { c };
+            for col in column..column + cs {
                 if let Some(b) = &borders[0] {
                     table.horizontal_borders[r][col] = b.clone();
                 }
@@ -224,10 +232,10 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
             }
             for row in r..r + rs {
                 if let Some(b) = &borders[3] {
-                    table.vertical_borders[row][c] = b.clone();
+                    table.vertical_borders[row][column] = b.clone();
                 }
                 if let Some(b) = &borders[1] {
-                    table.vertical_borders[row][c + cs] = b.clone();
+                    table.vertical_borders[row][column + cs] = b.clone();
                 }
             }
             if continuation {
@@ -267,7 +275,7 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 vertical,
                 wrap,
                 row: r,
-                column: c,
+                column,
                 row_span: rs,
                 column_span: cs,
                 paragraphs,

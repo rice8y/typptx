@@ -77,6 +77,7 @@ pub struct NodePage {
     pub baseline: Option<f64>,
     pub context: Rect,
     pub layout: Option<(usize, Rect)>,
+    pub(crate) exact_table_region: bool,
     pub leaves: Vec<usize>,
 }
 
@@ -287,6 +288,42 @@ impl Capture {
                 FrameItem::Tag(Tag::Start(content, _)) => {
                     if content.elem().name() == "metadata"
                         && let Ok(Value::Dict(value)) = content.field_by_name("value")
+                        && let Ok(source) = value.get("typptx-table-region")
+                        && let Ok(location) = source.clone().cast::<Location>()
+                        && let (Ok(Value::Float(width)), Ok(Value::Float(height))) =
+                            (value.get("width"), value.get("height"))
+                    {
+                        if let Some(&idx) = self.locations.get(&location) {
+                            let region = FrameGeometry {
+                                size: (*width, *height),
+                                transform: transform
+                                    .pre_concat(Transform::translate(position.x, position.y)),
+                            };
+                            let rect = region.bounds(Transform::identity());
+                            let np =
+                                self.nodes[idx]
+                                    .pages
+                                    .entry(page)
+                                    .or_insert_with(|| NodePage {
+                                        context_frame: geometry.clone(),
+                                        layout_frames: Vec::new(),
+                                        baseline_point: None,
+                                        origin: xy,
+                                        end: None,
+                                        baseline: None,
+                                        context: bounds,
+                                        layout: None,
+                                        exact_table_region: false,
+                                        leaves: Vec::new(),
+                                    });
+                            np.layout = Some((depth, rect));
+                            np.layout_frames = vec![region];
+                            np.exact_table_region = true;
+                        }
+                        continue;
+                    }
+                    if content.elem().name() == "metadata"
+                        && let Ok(Value::Dict(value)) = content.field_by_name("value")
                         && let Ok(Value::Bool(kerning)) = value.get("typptx-kerning")
                     {
                         self.text_styles.push((
@@ -373,6 +410,7 @@ impl Capture {
                             baseline: None,
                             context: bounds,
                             layout: None,
+                            exact_table_region: false,
                             leaves: Vec::new(),
                         });
                     self.stack.push(idx);
@@ -461,8 +499,12 @@ impl Capture {
                                 baseline: None,
                                 context: bounds,
                                 layout: None,
+                                exact_table_region: false,
                                 leaves: Vec::new(),
                             });
+                        if np.exact_table_region {
+                            continue;
+                        }
                         let layout_frame = FrameGeometry {
                             size: (group.frame.width().to_pt(), group.frame.height().to_pt()),
                             transform: ts,
@@ -532,6 +574,7 @@ impl Capture {
                                 baseline: None,
                                 context: bounds,
                                 layout: None,
+                                exact_table_region: false,
                                 leaves: Vec::new(),
                             });
                         np.leaves.push(index);
