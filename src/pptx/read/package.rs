@@ -87,6 +87,11 @@ impl Package {
     }
 
     pub fn xml(&self, path: &str) -> Result<String> {
+        super::mce::preprocess(self.xml_text(path)?)
+            .with_context(|| format!("invalid XML part: {path}"))
+    }
+
+    fn xml_text(&self, path: &str) -> Result<String> {
         let data = self.data(path)?;
         ensure!(
             data.len() <= 16 * 1024 * 1024,
@@ -180,17 +185,25 @@ pub(super) fn children<'a, 'b>(
     name: &'a str,
 ) -> impl Iterator<Item = Node<'a, 'b>> {
     node.children()
-        .filter(move |n| n.is_element() && n.tag_name().name() == name)
+        .filter(move |n| supported_element(*n) && n.tag_name().name() == name)
+}
+
+pub(super) fn supported_element(node: Node<'_, '_>) -> bool {
+    node.is_element()
+        && node
+            .tag_name()
+            .namespace()
+            .is_none_or(super::mce::understood)
 }
 
 pub(super) fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
     node.children()
-        .find(|n| n.is_element() && n.tag_name().name() == name)
+        .find(|n| supported_element(*n) && n.tag_name().name() == name)
 }
 
 pub(super) fn descendant<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
     node.descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == name)
+        .find(|n| supported_element(*n) && n.tag_name().name() == name)
 }
 
 pub(super) fn rel_id<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {

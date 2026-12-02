@@ -5,6 +5,7 @@ mod geometry;
 mod inheritance;
 mod line_ends;
 mod math;
+mod mce;
 mod metafile;
 mod package;
 mod picture_effects;
@@ -30,7 +31,8 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
     let xml = package.xml(&path)?;
     let doc = parse(&xml)?;
     ensure!(
-        doc.root_element().tag_name().name() == "presentation",
+        supported_element(doc.root_element())
+            && doc.root_element().tag_name().name() == "presentation",
         "package is not a PowerPoint presentation"
     );
     let rels = package.relationships(&path)?;
@@ -553,33 +555,9 @@ fn read_elements<'a>(
 ) -> Result<()> {
     ensure!(depth < 64, "PPTX group nesting exceeds 64 levels");
     for node in tree.children().filter(|n| n.is_element()) {
-        if matches!(node.tag_name().name(), "nvGrpSpPr" | "grpSpPr" | "extLst") {
-            continue;
-        }
-        if node.tag_name().name() == "AlternateContent" {
-            let branch = children(node, "Choice")
-                .find(|n| {
-                    n.children().any(|c| {
-                        matches!(c.tag_name().name(), "sp" | "pic" | "grpSp" | "graphicFrame")
-                    })
-                })
-                .or_else(|| child(node, "Fallback"));
-            if let Some(branch) = branch {
-                read_elements(
-                    ctx,
-                    branch,
-                    ancestors,
-                    text_roots,
-                    templates,
-                    depth + 1,
-                    out,
-                )?;
-            } else {
-                ctx.issue(
-                    "unsupported_pptx_object",
-                    "Unsupported alternate content without a usable fallback",
-                );
-            }
+        if supported_element(node)
+            && matches!(node.tag_name().name(), "nvGrpSpPr" | "grpSpPr" | "extLst")
+        {
             continue;
         }
         let properties = node
@@ -638,14 +616,22 @@ fn read_element<'a>(
     depth: usize,
 ) -> Result<Vec<Element>> {
     let name = node.tag_name().name();
+    ensure!(
+        supported_element(node),
+        "unsupported slide object namespace: {:?}",
+        node.tag_name().namespace()
+    );
     ctx.check_effects(layers);
     if name == "grpSp" {
-        if !node.children().any(|n| {
-            matches!(
-                n.tag_name().name(),
-                "sp" | "pic" | "grpSp" | "cxnSp" | "graphicFrame" | "AlternateContent"
-            )
-        }) {
+        let mut elements = Vec::new();
+        let record_targets = ctx.record_targets;
+        let source = ctx.source.clone();
+        ctx.record_targets = false;
+        let result = read_elements(ctx, node, &[], text_roots, false, depth + 1, &mut elements);
+        ctx.record_targets = record_targets;
+        ctx.source = source;
+        result?;
+        if elements.is_empty() {
             return Ok(Vec::new());
         }
         let props = child(node, "grpSpPr").context("group has no properties")?;
@@ -678,12 +664,6 @@ fn read_element<'a>(
             content_bounds.width > 0. && content_bounds.height > 0.,
             "group child extent must be positive"
         );
-        let mut elements = Vec::new();
-        let record_targets = ctx.record_targets;
-        ctx.record_targets = false;
-        let result = read_elements(ctx, node, &[], text_roots, false, depth + 1, &mut elements);
-        ctx.record_targets = record_targets;
-        result?;
         return Ok(vec![Element::Group(transforms::group(ObjectGroup {
             bounds,
             content_bounds,

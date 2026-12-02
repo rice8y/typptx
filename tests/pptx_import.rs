@@ -17,6 +17,9 @@ mod package;
 #[path = "pptx_import/input_values.rs"]
 mod input_values;
 
+#[path = "pptx_import/mce.rs"]
+mod mce;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");

@@ -69,6 +69,8 @@ fn imported_svg_text_and_shapes_share_one_picture_and_no_office_fonts() {
             .any(|n| matches!(n.tag_name().name(), "txBody" | "sp"))
     );
     assert!(doc.descendants().any(|n| n.tag_name().name() == "svgBlip"));
+    let imported = pptx::read(&pptx::write(&p).unwrap()).unwrap();
+    assert_eq!(picture(&imported).0, svg);
 }
 
 #[test]

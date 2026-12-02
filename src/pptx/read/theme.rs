@@ -53,7 +53,7 @@ impl Theme {
         let mut theme = Self::default();
         let doc = parse(&xml)?;
         if let Some(scheme) = descendant(doc.root_element(), "clrScheme") {
-            for entry in scheme.children().filter(|n| n.is_element()) {
+            for entry in scheme.children().filter(|n| supported_element(*n)) {
                 if let Some(color) = theme.color(entry, None) {
                     theme.colors.insert(entry.tag_name().name().into(), color);
                 }
@@ -95,17 +95,18 @@ impl Theme {
 
     pub fn color(&self, parent: Node<'_, '_>, placeholder: Option<[u8; 4]>) -> Option<[u8; 4]> {
         let color_node = |n: Node<'_, '_>| {
-            matches!(
-                n.tag_name().name(),
-                "srgbClr" | "scrgbClr" | "sysClr" | "schemeClr" | "prstClr" | "hslClr"
-            )
+            supported_element(n)
+                && matches!(
+                    n.tag_name().name(),
+                    "srgbClr" | "scrgbClr" | "sysClr" | "schemeClr" | "prstClr" | "hslClr"
+                )
         };
         let n = if color_node(parent) {
             parent
         } else {
             parent
                 .children()
-                .find(|n| n.is_element() && color_node(*n))?
+                .find(|n| supported_element(*n) && color_node(*n))?
         };
         let mut c = match n.tag_name().name() {
             "srgbClr" => hex(n.attribute("val")?)?,
@@ -140,7 +141,7 @@ impl Theme {
             "prstClr" => preset(n.attribute("val")?)?,
             _ => return None,
         };
-        for op in n.children().filter(|n| n.is_element()) {
+        for op in n.children().filter(|n| supported_element(*n)) {
             let p = percent(op, "val", 1.);
             match op.tag_name().name() {
                 "alpha" => c[3] = byte(p * 255.),
@@ -206,14 +207,16 @@ impl Theme {
     }
 
     pub fn brush(&self, parent: Node<'_, '_>, placeholder: Option<[u8; 4]>) -> Option<Brush> {
-        let node = if matches!(
-            parent.tag_name().name(),
-            "solidFill" | "gradFill" | "noFill"
-        ) {
+        let node = if supported_element(parent)
+            && matches!(
+                parent.tag_name().name(),
+                "solidFill" | "gradFill" | "noFill"
+            ) {
             parent
         } else {
             parent.children().find(|n| {
-                n.is_element() && matches!(n.tag_name().name(), "solidFill" | "gradFill" | "noFill")
+                supported_element(*n)
+                    && matches!(n.tag_name().name(), "solidFill" | "gradFill" | "noFill")
             })?
         };
         match node.tag_name().name() {
@@ -223,7 +226,7 @@ impl Theme {
             "gradFill" => {
                 let stops: Vec<_> = child(node, "gsLst")?
                     .children()
-                    .filter(|n| n.is_element())
+                    .filter(|n| supported_element(*n))
                     .filter_map(|n| {
                         Some((
                             percent(n, "pos", 0.).clamp(0., 1.),
@@ -276,7 +279,7 @@ impl Theme {
         };
         let entry = descendant(doc.root_element(), list)?
             .children()
-            .filter(|n| n.is_element())
+            .filter(|n| supported_element(*n))
             .nth(index)?;
         // Preserve namespace declarations inherited from the theme root when
         // parsing this fill independently for diagnostics.
@@ -308,12 +311,12 @@ impl Theme {
             return false;
         };
         descendant(doc.root_element(), "effectStyleLst")
-            .and_then(|list| list.children().filter(|n| n.is_element()).nth(index))
+            .and_then(|list| list.children().filter(|n| supported_element(*n)).nth(index))
             .is_some_and(|style| {
                 style.children().any(|n| {
-                    n.is_element()
+                    supported_element(n)
                         && (matches!(n.tag_name().name(), "scene3d" | "sp3d")
-                            || n.children().any(|n| n.is_element()))
+                            || n.children().any(supported_element))
                 })
             })
     }
@@ -402,7 +405,7 @@ impl Theme {
         let doc = parse(&self.xml).ok()?;
         let entry = descendant(doc.root_element(), "lnStyleLst")?
             .children()
-            .filter(|n| n.is_element())
+            .filter(|n| supported_element(*n))
             .nth(index)?;
         self.stroke(entry, self.color(reference, None))
     }
@@ -412,7 +415,10 @@ impl Theme {
         if let Some(index) = (number(reference, "idx", 0.) as usize).checked_sub(1)
             && let Ok(doc) = parse(&self.xml)
             && let Some(styles) = descendant(doc.root_element(), "lnStyleLst")
-            && let Some(line) = styles.children().filter(|n| n.is_element()).nth(index)
+            && let Some(line) = styles
+                .children()
+                .filter(|n| supported_element(*n))
+                .nth(index)
         {
             ends.overlay(line);
         }

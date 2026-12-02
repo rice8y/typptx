@@ -333,6 +333,16 @@ fn inline(
     base: &TextStyle,
     out: &mut Vec<Run>,
 ) -> Result<()> {
+    if !supported_element(node) {
+        ctx.issue(
+            "unsupported_pptx_text",
+            format!(
+                "Unsupported text namespace: {:?}",
+                node.tag_name().namespace()
+            ),
+        );
+        return Ok(());
+    }
     match node.tag_name().name() {
         "r" | "fld" => {
             let mut style = base.clone();
@@ -402,14 +412,6 @@ fn inline(
                 }
             } else {
                 ctx.issue("unsupported_pptx_math", "Unrecognized Office Math wrapper");
-            }
-        }
-        "AlternateContent" => {
-            let branch = child(node, "Choice").or_else(|| child(node, "Fallback"));
-            if let Some(branch) = branch {
-                for n in branch.children().filter(|n| n.is_element()) {
-                    inline(ctx, n, base, out)?;
-                }
             }
         }
         _ => ctx.issue(
