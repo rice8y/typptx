@@ -14,6 +14,9 @@ mod math_roundtrip;
 #[path = "pptx_import/package.rs"]
 mod package;
 
+#[path = "pptx_import/input_values.rs"]
+mod input_values;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");

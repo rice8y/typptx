@@ -204,24 +204,56 @@ pub(super) fn rel_id<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 }
 
 pub(super) fn number(node: Node<'_, '_>, name: &str, default: f64) -> f64 {
+    node.attribute(name).and_then(scalar).unwrap_or(default)
+}
+
+fn scalar(value: &str) -> Option<f64> {
+    value
+        .trim_matches([' ', '\t', '\r', '\n'])
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+// Coordinates use EMU; text spacing uses hundredths of a point. Only
+// schema types that include ST_UniversalMeasure accept explicit units.
+pub(super) fn measure(value: &str, units_per_point: f64) -> Option<f64> {
+    let value = value.trim_matches([' ', '\t', '\r', '\n']);
+    for (suffix, factor) in [
+        ("pt", 1.),
+        ("in", 72.),
+        ("cm", 72. / 2.54),
+        ("mm", 72. / 25.4),
+        ("pc", 12.),
+        ("pi", 12.),
+    ] {
+        if let Some(value) = value.strip_suffix(suffix) {
+            return scalar(value).map(|n| n * factor).filter(|v| v.is_finite());
+        }
+    }
+    scalar(value).map(|n| n / units_per_point)
+}
+
+pub(super) fn coordinate(node: Node<'_, '_>, name: &str, default: f64) -> f64 {
     node.attribute(name)
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|x| x.is_finite())
+        .and_then(|s| measure(s, 12700.))
         .unwrap_or(default)
 }
 
 pub(super) fn boolean(node: Node<'_, '_>, name: &str, default: bool) -> bool {
-    node.attribute(name)
-        .map_or(default, |v| matches!(v, "1" | "true" | "on"))
+    node.attribute(name).map_or(default, |v| {
+        matches!(v.trim_matches([' ', '\t', '\r', '\n']), "1" | "true" | "on")
+    })
 }
 
 pub(super) fn percent(node: Node<'_, '_>, name: &str, default: f64) -> f64 {
     node.attribute(name)
         .and_then(|s| {
+            let s = s.trim_matches([' ', '\t', '\r', '\n']);
             if let Some(s) = s.strip_suffix('%') {
-                s.parse::<f64>().ok().map(|v| v / 100.)
+                scalar(s).map(|v| v / 100.)
             } else {
-                s.parse::<f64>().ok().map(|v| v / 100_000.)
+                scalar(s).map(|v| v / 100_000.)
             }
         })
         .filter(|x| x.is_finite())

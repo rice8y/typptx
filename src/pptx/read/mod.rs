@@ -654,8 +654,8 @@ fn read_element<'a>(
         let off = child(transform, "chOff").context("group has no child offset")?;
         let ext = child(transform, "chExt").context("group has no child extent")?;
         let mut content_bounds = Rect {
-            x: number(off, "x", 0.) / 12700.,
-            y: number(off, "y", 0.) / 12700.,
+            x: coordinate(off, "x", 0.),
+            y: coordinate(off, "y", 0.),
             width: number(ext, "cx", 0.) / 12700.,
             height: number(ext, "cy", 0.) / 12700.,
         };

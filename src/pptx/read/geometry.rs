@@ -8,11 +8,15 @@ pub(super) fn bounds(transform: Node<'_, '_>) -> Result<Rect> {
     let off = child(transform, "off").context("shape transform has no offset")?;
     let ext = child(transform, "ext").context("shape transform has no size")?;
     let coordinate = |n: Node<'_, '_>, key: &str| -> Result<f64> {
-        let value = n
+        let raw = n
             .attribute(key)
-            .with_context(|| format!("missing transform {key}"))?
-            .parse::<f64>()?
-            / 12700.;
+            .with_context(|| format!("missing transform {key}"))?;
+        let value = if matches!(key, "x" | "y") {
+            measure(raw, 12700.)
+        } else {
+            raw.trim().parse::<f64>().ok().map(|v| v / 12700.)
+        }
+        .context("invalid shape coordinate")?;
         ensure!(
             value.is_finite() && value.abs() <= 10_000_000.,
             "invalid shape coordinate"
@@ -103,10 +107,10 @@ fn paths(
         for segment in path.children().filter(|n| n.is_element()) {
             let point = |p: Node<'_, '_>| -> Result<[f64; 2]> {
                 Ok([
-                    resolve(p.attribute("x").context("path point has no x")?, &vars)?
+                    resolve_coordinate(p.attribute("x").context("path point has no x")?, &vars)?
                         * bounds.width
                         / w,
-                    resolve(p.attribute("y").context("path point has no y")?, &vars)?
+                    resolve_coordinate(p.attribute("y").context("path point has no y")?, &vars)?
                         * bounds.height
                         / h,
                 ])
@@ -147,12 +151,14 @@ fn paths(
                 }
                 "arcTo" => {
                     let value = |key: &str| {
-                        resolve(
-                            segment
-                                .attribute(key)
-                                .with_context(|| format!("arc has no {key}"))?,
-                            &vars,
-                        )
+                        let raw = segment
+                            .attribute(key)
+                            .with_context(|| format!("arc has no {key}"))?;
+                        if matches!(key, "wR" | "hR") {
+                            resolve_coordinate(raw, &vars)
+                        } else {
+                            resolve(raw, &vars)
+                        }
                     };
                     let rx = value("wR")? * bounds.width / w;
                     let ry = value("hR")? * bounds.height / h;
@@ -389,6 +395,16 @@ fn resolve(value: &str, vars: &BTreeMap<String, f64>) -> Result<f64> {
         .context("unknown geometry coordinate")?;
     ensure!(value.is_finite(), "invalid geometry coordinate");
     Ok(value)
+}
+fn resolve_coordinate(value: &str, vars: &BTreeMap<String, f64>) -> Result<f64> {
+    resolve(value, vars).or_else(|error| {
+        // ST_AdjCoordinate also permits a physical measure, expressed in EMU
+        // before scaling to the path's coordinate grid.
+        measure(value, 12700.)
+            .map(|v| v * 12700.)
+            .filter(|v| v.is_finite())
+            .ok_or(error)
+    })
 }
 fn formula_value(formula: &str, vars: &BTreeMap<String, f64>) -> Result<f64> {
     let mut parts = formula.split_whitespace();

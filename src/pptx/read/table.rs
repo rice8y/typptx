@@ -6,14 +6,14 @@ use roxmltree::Node;
 pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> Result<Table> {
     let grid = child(node, "tblGrid").context("table has no column grid")?;
     let columns: Vec<_> = children(grid, "gridCol")
-        .map(|n| number(n, "w", 0.) / 12700.)
+        .map(|n| coordinate(n, "w", 0.))
         .collect();
     let rows: Vec<_> = children(node, "tr").collect();
     ensure!(
         !columns.is_empty() && !rows.is_empty() && columns.len() * rows.len() <= 100_000,
         "invalid or excessive table dimensions"
     );
-    let heights: Vec<_> = rows.iter().map(|n| number(*n, "h", 0.) / 12700.).collect();
+    let heights: Vec<_> = rows.iter().map(|n| coordinate(*n, "h", 0.)).collect();
     ensure!(
         columns.iter().chain(&heights).all(|v| *v > 0.),
         "table tracks must be positive"
@@ -185,7 +185,7 @@ pub(super) fn read(ctx: &mut Context<'_>, node: Node<'_, '_>, bounds: Rect) -> R
                 }
                 for (i, key) in ["marT", "marR", "marB", "marL"].iter().enumerate() {
                     if p.attribute(*key).is_some() {
-                        inset[i] = number(p, key, 0.) / 12700.;
+                        inset[i] = coordinate(p, key, 0.);
                     }
                 }
                 if let Some(anchor) = p.attribute("anchor") {

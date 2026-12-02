@@ -90,7 +90,7 @@ pub(super) fn block<'a>(
             if let Some(p) = child(body, "bodyPr") {
                 for (i, key) in ["tIns", "rIns", "bIns", "lIns"].iter().enumerate() {
                     if p.attribute(*key).is_some() {
-                        inset[i] = number(p, key, 0.) / 12700.;
+                        inset[i] = coordinate(p, key, 0.);
                     }
                 }
                 if let Some(v) = p.attribute("wrap") {
@@ -283,7 +283,7 @@ fn paragraphs_with_reduction<'a>(
             }
             if let Some(tabs) = child(*prop, "tabLst") {
                 paragraph.tab_stops = children(tabs, "tab")
-                    .map(|t| number(t, "pos", 0.) / 12700.)
+                    .map(|t| coordinate(t, "pos", 0.))
                     .collect();
                 if children(tabs, "tab").next().is_some() {
                     ctx.issue(
@@ -440,7 +440,10 @@ pub(super) fn apply_style(ctx: &mut Context<'_>, style: &mut TextStyle, p: Node<
         style.kerning = number(p, "kern", 0.) > 0. && number(p, "kern", 0.) / 100. <= style.size;
     }
     if p.attribute("spc").is_some() {
-        style.letter_spacing = number(p, "spc", 0.) / 100.;
+        style.letter_spacing = p
+            .attribute("spc")
+            .and_then(|s| measure(s, 100.))
+            .unwrap_or(0.);
     }
     if p.attribute("baseline").is_some() {
         style.baseline = percent(p, "baseline", 0.) * style.size;
