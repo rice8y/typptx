@@ -11,6 +11,9 @@ mod reflow;
 #[path = "pptx_import/math_roundtrip.rs"]
 mod math_roundtrip;
 
+#[path = "pptx_import/package.rs"]
+mod package;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");
@@ -329,7 +332,7 @@ fn slide_order_comes_from_relationships_not_part_names() {
             slide(&shape("Last in presentation")),
         ),
         (
-            "deck/pages/second page.xml",
+            "deck/pages/second%20page.xml",
             slide(&shape("First in presentation")),
         ),
     ]);
@@ -485,7 +488,7 @@ fn invalid_relationships_and_xml_entities_are_rejected() {
         pptx::read(&bytes)
             .unwrap_err()
             .to_string()
-            .contains("escapes")
+            .contains("missing PPTX part: outside.xml")
     );
     let bytes = zip(&[
         (

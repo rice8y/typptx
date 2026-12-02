@@ -47,7 +47,7 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         let id = rel_id(slide, "id").context("slide has no relationship ID")?;
         let rel = rels.get(id).context("slide relationship is missing")?;
         ensure!(
-            !rel.external && rel.kind.ends_with("/slide"),
+            !rel.external && rel.is_type("slide"),
             "invalid slide relationship {id}"
         );
         slides.push(rel.target.clone());

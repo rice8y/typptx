@@ -28,7 +28,7 @@ pub(super) fn read(
     let id = rel_id(reference, "id").context("chart has no relationship ID")?;
     let rel = ctx.rels.get(id).context("chart relationship is missing")?;
     ensure!(
-        !rel.external && rel.kind.ends_with("/chart"),
+        !rel.external && rel.is_type("chart"),
         "invalid chart relationship"
     );
     let xml = ctx.package.xml(&rel.target)?;
