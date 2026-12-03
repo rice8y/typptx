@@ -297,10 +297,11 @@ fn table_banding_offsets_only_when_first_part_is_defined() {
 
 #[test]
 fn table_fonts_and_three_state_toggles_inherit_before_local_text() {
+    // The Latin runs are rendered below; use a bundled font available on all hosts.
     for (toggle, expected) in [("def", true), ("on", true), ("off", false)] {
         for mode in ["inline", "reference"] {
             let style = format!(
-                "<a:wholeTbl><a:tcTxStyle b=\"on\" i=\"on\"><a:font><a:latin typeface=\"Courier New\"/><a:ea typeface=\"Hiragino Mincho ProN\"/><a:cs typeface=\"Times New Roman\"/></a:font></a:tcTxStyle></a:wholeTbl><a:firstRow><a:tcTxStyle b=\"{toggle}\" i=\"{toggle}\"/></a:firstRow>"
+                "<a:wholeTbl><a:tcTxStyle b=\"on\" i=\"on\"><a:font><a:latin typeface=\"DejaVu Sans Mono\"/><a:ea typeface=\"Hiragino Mincho ProN\"/><a:cs typeface=\"Times New Roman\"/></a:font></a:tcTxStyle></a:wholeTbl><a:firstRow><a:tcTxStyle b=\"{toggle}\" i=\"{toggle}\"/></a:firstRow>"
             );
             let p = styled_table(
                 2,
@@ -314,7 +315,7 @@ fn table_fonts_and_three_state_toggles_inherit_before_local_text() {
                 let runs = &cell.paragraphs[0].runs;
                 assert_eq!(runs.len(), 4);
                 for (run, font) in runs.iter().zip([
-                    "Courier New",
+                    "DejaVu Sans Mono",
                     "Hiragino Mincho ProN",
                     "Times New Roman",
                     "Libertinus Serif",
@@ -334,7 +335,7 @@ fn table_fonts_and_three_state_toggles_inherit_before_local_text() {
             );
             let back = compile_import(&latin).0;
             let run = &table(&back).cells[0].paragraphs[0].runs[0];
-            assert_eq!(run.style.font, "Courier New");
+            assert_eq!(run.style.font, "DejaVu Sans Mono");
             assert_eq!((run.style.bold, run.style.italic), (expected, expected));
         }
     }

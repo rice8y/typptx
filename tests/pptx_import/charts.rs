@@ -161,19 +161,33 @@ fn chart_default_names_use_point_numbers_and_series_index() {
 
 #[test]
 fn chart_cached_strings_decode_xstring_once() {
+    // Exercise a UTF-16 surrogate pair with a glyph from a bundled font so
+    // roundtripping does not depend on the host's emoji fonts or embedding rights.
     let s = series("")
         .replace("Revenue", "Series_x005F_x0041_")
         .replace("Category 0", "_x005F_x0041_")
         .replace("Category 1", "A_x000D_B")
-        .replace("Category 2", "_xD83D__xDE80_");
-    let p = read(&format!("<c:barChart>{s}{IDS}</c:barChart>{AXES}"), "", "");
+        .replace("Category 2", "_xD835__xDC00_");
+    let p = read(
+        &format!("<c:barChart>{s}{IDS}</c:barChart>{AXES}"),
+        "",
+        "<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:latin typeface=\"New Computer Modern Math\"/></a:defRPr></a:pPr><a:endParaRPr/></a:p></c:txPr>",
+    );
     let value = text(&p);
-    for expected in ["_x0041_", "A\rB", "🚀", "Series_x0041_"] {
+    for expected in ["_x0041_", "A\rB", "𝐀", "Series_x0041_"] {
         assert!(value.contains(expected), "{value:?}");
     }
     assert!(!value.contains("_x005F_"));
     let back = compile_import(&p).0;
-    assert!(text(&back).contains("Series_x0041_"));
+    let value = text(&back);
+    for expected in ["_x0041_", "𝐀", "Series_x0041_"] {
+        assert!(value.contains(expected), "{value:?}");
+    }
+    assert!(
+        all_runs(&back)
+            .iter()
+            .all(|r| r.style.font == "New Computer Modern Math")
+    );
 }
 
 #[test]
