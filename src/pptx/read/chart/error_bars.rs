@@ -36,11 +36,11 @@ impl ErrorBars {
     ) -> Result<Self> {
         let horizontal =
             kind.tag_name().name() == "barChart" && val(kind, "barDir", "col") == "bar";
-        let scatter = kind.tag_name().name() == "scatterChart";
+        let scatter = xy_plot(kind);
         ensure!(
             matches!(
                 kind.tag_name().name(),
-                "barChart" | "lineChart" | "areaChart" | "scatterChart"
+                "barChart" | "lineChart" | "areaChart" | "scatterChart" | "bubbleChart"
             ),
             "unsupported chart type"
         );

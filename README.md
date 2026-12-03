@@ -81,6 +81,8 @@ Picture brightness and contrast (`lum`) are applied to raster image assets while
 
 Annotations attached to charts (`userShapes`) are imported as editable text, shapes, and pictures above the chart, with their relative or absolute anchor sizes and drawing order preserved. They become separate slide objects, so resizing a chart after conversion does not automatically resize its annotations.
 
+Bubble charts with cached X, Y, and size values are imported as editable circles and labels. Area- and diameter-based sizing, bubble scale, negative sizes, point formatting, and X/Y error bars are supported. Bubbles are clipped to the plot area; 3D shading is approximated with flat circles and reported in diagnostics.
+
 The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
 
 ### Themes and slide masters
