@@ -116,6 +116,7 @@ pub(super) fn draw_axis_titles(
     titles: &[(Node<'_, '_>, String)],
     area: Rect,
     base: &TextStyle,
+    label_space: [f64; 4],
 ) -> Result<()> {
     for (axis, value) in titles {
         let style = text_style(ctx, child(*axis, "title").unwrap(), base)?;
@@ -123,10 +124,22 @@ pub(super) fn draw_axis_titles(
         let side = val(*axis, "axPos", "l");
         let vertical = matches!(side, "l" | "r");
         let center = match side {
-            "l" => [area.x - 35. - height / 2., area.y + area.height / 2.],
-            "r" => [area.right() + 35. + height / 2., area.y + area.height / 2.],
-            "t" => [area.x + area.width / 2., area.y - 26. - height / 2.],
-            _ => [area.x + area.width / 2., area.bottom() + 26. + height / 2.],
+            "l" => [
+                area.x - label_space[0] - height / 2.,
+                area.y + area.height / 2.,
+            ],
+            "r" => [
+                area.right() + label_space[1] + height / 2.,
+                area.y + area.height / 2.,
+            ],
+            "t" => [
+                area.x + area.width / 2.,
+                area.y - label_space[2] - height / 2.,
+            ],
+            _ => [
+                area.x + area.width / 2.,
+                area.bottom() + label_space[3] + height / 2.,
+            ],
         };
         let width = if vertical { area.height } else { area.width };
         let bounds = Rect {

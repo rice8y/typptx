@@ -56,6 +56,9 @@ mod stock_charts;
 #[path = "pptx_import/trendlines.rs"]
 mod trendlines;
 
+#[path = "pptx_import/chart_categories.rs"]
+mod chart_categories;
+
 #[path = "pptx_import/diagrams.rs"]
 mod diagrams;
 
