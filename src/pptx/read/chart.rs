@@ -7,6 +7,7 @@ use roxmltree::Node;
 use std::collections::BTreeMap;
 
 mod axis;
+mod bubble;
 mod content;
 mod error_bars;
 
@@ -16,6 +17,7 @@ struct Series<'a> {
     categories: Vec<String>,
     values: Vec<Option<f64>>,
     x_values: Vec<Option<f64>>,
+    bubble_sizes: Option<Vec<Option<f64>>>,
     range_labels: Option<Vec<Option<String>>>,
     errors: Vec<error_bars::ErrorBars>,
     fill: Brush,
@@ -80,6 +82,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     | "radarChart"
                     | "areaChart"
                     | "scatterChart"
+                    | "bubbleChart"
             ),
             "unsupported chart type: {}",
             p.tag_name().name()
@@ -97,8 +100,12 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
     let mut series_index = 0;
     for p in &plots {
         let mut series = Vec::new();
+        let bubbles = p.tag_name().name() == "bubbleChart";
+        if bubbles {
+            bubble::Options::read(*p)?;
+        }
         for n in children(*p, "ser") {
-            let scatter = p.tag_name().name() == "scatterChart";
+            let scatter = xy_plot(*p);
             let data = child(n, if scatter { "yVal" } else { "val" })
                 .context("chart series has no values")?;
             let cached = cache(data)?;
@@ -114,21 +121,32 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 values.iter().flatten().all(|v| v.is_finite()),
                 "non-finite chart values"
             );
-            if content::blanks(chart, *p) == "zero" {
+            if bubbles || content::blanks(chart, *p) == "zero" {
                 values.iter_mut().for_each(|v| {
                     v.get_or_insert(0.);
                 });
             }
             let x_values = if scatter {
-                let source = child(n, "xVal").context("scatter series has no x values")?;
-                let xs = cache(source)?
-                    .into_iter()
-                    .map(|v| v.map(|s| s.parse::<f64>()).transpose())
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let mut xs = if let Some(source) = child(n, "xVal") {
+                    cache(source)?
+                        .into_iter()
+                        .map(|v| v.map(|s| s.parse::<f64>()).transpose())
+                        .collect::<std::result::Result<Vec<_>, _>>()?
+                } else if bubbles {
+                    (1..=values.len()).map(|i| Some(i as f64)).collect()
+                } else {
+                    anyhow::bail!("scatter series has no x values");
+                };
                 ensure!(
                     !xs.is_empty() && xs.iter().flatten().all(|v| v.is_finite()),
-                    "scatter series requires finite cached x values"
+                    "XY series requires finite cached x values"
                 );
+                if bubbles {
+                    xs.resize(values.len(), None);
+                    xs.iter_mut().for_each(|v| {
+                        v.get_or_insert(0.);
+                    });
+                }
                 xs
             } else {
                 Vec::new()
@@ -169,6 +187,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 .map(|n| ctx.theme.stroke(n, None))
                 .unwrap_or_else(|| Some(line_style(fill.clone(), 2.25)));
             let errors = error_bars::ErrorBars::read(ctx, n, *p, &values, &x_values);
+            let bubble_sizes = bubbles.then(|| bubble::sizes(n)).transpose()?;
             let range_labels = content::extension(n, "datalabelsRange")
                 .and_then(|n| {
                     n.children()
@@ -182,6 +201,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 categories,
                 values,
                 x_values,
+                bubble_sizes,
                 range_labels,
                 errors,
                 fill,
@@ -341,7 +361,13 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             .filter_map(|n| axes.get(n.attribute("val").unwrap_or("")))
             .copied()
             .collect();
-        let scatter = kind.tag_name().name() == "scatterChart";
+        let scatter = xy_plot(*kind);
+        let bubbles = if kind.tag_name().name() == "bubbleChart" {
+            Some(bubble::Options::read(*kind)?)
+        } else {
+            None
+        };
+        let bubble_scale = bubbles.as_ref().map(|b| b.scale(series, bounds));
         let area_chart = kind.tag_name().name() == "areaChart";
         let x_axis = if scatter {
             own_axes.first().copied()
@@ -359,7 +385,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         if scatter {
             ensure!(
                 x_axis.is_some() && value_axis.is_some(),
-                "scatter chart requires x and y axes"
+                "XY chart requires x and y axes"
             );
         }
         let cat_axis = own_axes
@@ -605,13 +631,18 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             let mut points = Vec::new();
             let mut bottom = Vec::new();
             let style = val(*kind, "scatterStyle", "marker");
-            let smoothed = (scatter && style.starts_with("smooth"))
+            let smoothed = (scatter && bubbles.is_none() && style.starts_with("smooth"))
                 || flag(s.node, "smooth", flag(*kind, "smooth", false));
             if smoothed {
                 ctx.issue("unsupported_pptx_chart", "Smoothed chart interpolation is unsupported; the curve is omitted and cached points/markers are retained.");
             }
-            let connected = !smoothed && (!scatter || matches!(style, "line" | "lineMarker"));
+            let connected = bubbles.is_none()
+                && !smoothed
+                && (!scatter || matches!(style, "line" | "lineMarker"));
             for (i, v) in s.values.iter().enumerate() {
+                if bubbles.as_ref().is_some_and(|b| !b.visible(s, i)) {
+                    continue;
+                }
                 let v = *v;
                 let pair = v.and_then(|v| {
                     if scatter {
@@ -665,6 +696,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 } else {
                     [cp, coord(top)]
                 };
+                let mut bubble_radius = None;
                 if kind.tag_name().name() == "barChart" {
                     let band = if horizontal {
                         area.height / n as f64
@@ -707,6 +739,11 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                         Some(point_fill(ctx, s, i, flag(*kind, "varyColors", false))),
                         shape_stroke(ctx, s.node),
                     );
+                } else if let (Some(bubbles), Some(bubble_scale)) = (&bubbles, bubble_scale) {
+                    at[1] = area.bottom() - scale.fraction(top) * area.height;
+                    bubble_radius = Some(
+                        bubbles.draw(ctx, &mut out, *kind, s, i, at, bubble_scale, area)? / 2.,
+                    );
                 } else {
                     let at = if !horizontal {
                         [cp, area.bottom() - scale.fraction(top) * area.height]
@@ -734,8 +771,21 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     };
                     errors.draw(&mut annotations, i, center, at, error_scale, area);
                 }
-                if scale.contains(top) && x_scale.as_ref().is_none_or(|xs| xs.contains(x)) {
-                    data_label(ctx, &mut annotations, *kind, s, i, at, v, 1., &base)?;
+                if (scale.contains(top) && x_scale.as_ref().is_none_or(|xs| xs.contains(x)))
+                    || bubble_radius.is_some_and(|r| bubble::intersects(at, r, area))
+                {
+                    data_label(
+                        ctx,
+                        &mut annotations,
+                        *kind,
+                        s,
+                        i,
+                        at,
+                        v,
+                        1.,
+                        &base,
+                        bubble_radius,
+                    )?;
                 }
             }
             if kind.tag_name().name() != "barChart" {
@@ -894,6 +944,9 @@ fn flag(n: Node<'_, '_>, name: &str, default: bool) -> bool {
     child(n, name)
         .map(|n| boolean(n, "val", true))
         .unwrap_or(default)
+}
+fn xy_plot(n: Node<'_, '_>) -> bool {
+    matches!(n.tag_name().name(), "scatterChart" | "bubbleChart")
 }
 fn fill(ctx: &Context<'_>, n: Node<'_, '_>) -> Option<Brush> {
     child(n, "spPr").and_then(|n| ctx.theme.brush(n, None))
@@ -1403,6 +1456,7 @@ fn data_label(
     v: f64,
     total: f64,
     base: &TextStyle,
+    bubble_radius: Option<f64>,
 ) -> Result<()> {
     let Some(labels) = child(s.node, "dLbls").or_else(|| child(kind, "dLbls")) else {
         return Ok(());
@@ -1427,6 +1481,16 @@ fn data_label(
     if enabled("showVal") {
         parts.push(numeric(v, false));
     }
+    if enabled("showBubbleSize")
+        && let Some(size) = s
+            .bubble_sizes
+            .as_ref()
+            .and_then(|sizes| sizes.get(i))
+            .copied()
+            .flatten()
+    {
+        parts.push(numeric(size, false));
+    }
     if enabled("showPercent") && total > 0. {
         parts.push(format!("{:.0}%", v / total * 100.));
     }
@@ -1449,19 +1513,20 @@ fn data_label(
     let value = explicit.unwrap_or_else(|| parts.join(" "));
     let style = text_style(ctx, labels, base)?;
     let style = text_style(ctx, local.unwrap_or(labels), &style)?;
-    label(
-        out,
-        &ctx.source,
-        Rect {
-            x: at[0] - 28.,
-            y: at[1] - style.size / 2.,
-            width: 56.,
-            height: style.size * 2.,
-        },
-        &value,
-        &style,
-        "ctr",
-    );
+    let (bounds, align) = if let Some(radius) = bubble_radius {
+        bubble::label_frame(labels, local, at, radius, style.size)
+    } else {
+        (
+            Rect {
+                x: at[0] - 28.,
+                y: at[1] - style.size / 2.,
+                width: 56.,
+                height: style.size * 2.,
+            },
+            "ctr",
+        )
+    };
+    label(out, &ctx.source, bounds, &value, &style, align);
     Ok(())
 }
 #[allow(clippy::too_many_arguments)]
@@ -1553,6 +1618,7 @@ fn draw_pie(
             *v,
             total,
             base,
+            None,
         )?;
         angle += sweep;
     }
