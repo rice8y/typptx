@@ -161,6 +161,55 @@ fn touying_animations_do_not_require_pdfpc_export() {
 }
 
 #[test]
+fn touying_stack_alternatives_keep_each_visible_word_separate() {
+    let (animated, static_pages) = pair("touying/stack-alternatives.typ", &[]);
+    assert_eq!(animated.slides.len(), 1);
+    assert_eq!(static_pages.slides.len(), 3);
+    assert_states(&animated, &static_pages);
+    assert_timing(&animated);
+    let slide = &animated.slides[0];
+    for (step, state) in slide.animation.as_ref().unwrap().steps.iter().enumerate() {
+        let mut words: Vec<_> = state
+            .visible
+            .iter()
+            .filter_map(|&i| match &slide.elements[i] {
+                Element::Text(t) => Some(t),
+                _ => None,
+            })
+            .filter(|t| {
+                matches!(
+                    t.paragraphs
+                        .iter()
+                        .flat_map(|p| &p.runs)
+                        .map(|r| r.text.as_str())
+                        .collect::<String>()
+                        .as_str(),
+                    "chlorophyll" | "carotene" | "anthocyanin"
+                )
+            })
+            .collect();
+        words.sort_by(|a, b| a.bounds.x.total_cmp(&b.bounds.x));
+        assert_eq!(words.len(), 3);
+        for (i, word) in words.iter().enumerate() {
+            assert!(
+                word.paragraphs[0]
+                    .runs
+                    .iter()
+                    .all(|r| r.style.bold == (i == step))
+            );
+        }
+        for pair in words.windows(2) {
+            assert!(
+                pair[0].bounds.right() < pair[1].bounds.x,
+                "step {step}: {:?} overlaps {:?}",
+                pair[0].bounds,
+                pair[1].bounds
+            );
+        }
+    }
+}
+
+#[test]
 fn touying_overflow_pages_keep_the_logical_slide_boundary() {
     let (animated, static_pages) = pair("touying/overflow.typ", &[]);
     assert_eq!(animated.slides.len(), 2);

@@ -4,20 +4,70 @@ use std::{
 };
 use typptx::{ir::*, lower, pptx, world::CompilerWorld};
 
-fn compile(source: &str) -> Presentation {
+fn document(source: &str) -> typst_layout::PagedDocument {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("layout.typ");
     fs::write(&input, format!("#set page(width:720pt,height:480pt,margin:32pt)\n#set text(font:\"Libertinus Serif\",size:20pt)\n{source}")).unwrap();
-    let p = lower::convert(
-        &CompilerWorld::new(&input, None, &[], &[])
-            .unwrap()
-            .compile()
-            .unwrap()
-            .0,
-    )
-    .unwrap();
+    CompilerWorld::new(&input, None, &[], &[])
+        .unwrap()
+        .compile()
+        .unwrap()
+        .0
+}
+fn compile(source: &str) -> Presentation {
+    let p = lower::convert(&document(source)).unwrap();
     assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
     p
+}
+
+#[test]
+fn aligned_horizontal_stack_labels_keep_their_source_positions() {
+    for align in ["center", "right"] {
+        for dir in ["ltr", "rtl"] {
+            for spacing in ["24pt", "1fr"] {
+                let doc = document(&format!(
+                    "#align({align}, stack(dir:{dir}, spacing:{spacing}, [chlorophyll], [carotene], [anthocyanin]))"
+                ));
+                let capture = typptx::capture::Capture::new(&doc);
+                let p = lower::convert(&doc).unwrap();
+                assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+                let blocks: Vec<_> = p.slides[0]
+                    .elements
+                    .iter()
+                    .flat_map(Element::walk)
+                    .filter_map(|e| match e {
+                        Element::Text(t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(blocks.len(), 3);
+                for block in blocks {
+                    let text: String = block
+                        .paragraphs
+                        .iter()
+                        .flat_map(|p| &p.runs)
+                        .map(|r| r.text.as_str())
+                        .collect();
+                    let leaf = capture.pages[0].iter().find(|leaf| matches!(&leaf.item, typst::layout::FrameItem::Text(t) if t.text.as_str()==text)).unwrap();
+                    let typst::layout::FrameItem::Text(t) = &leaf.item else {
+                        unreachable!()
+                    };
+                    assert!(
+                        (block.bounds.x - leaf.position.0).abs() < 0.01,
+                        "{align} {dir} {spacing}: {text} {:?} expected x={}",
+                        block.bounds,
+                        leaf.position.0
+                    );
+                    assert!(
+                        (block.bounds.width - t.width().to_pt()).abs() < 0.01,
+                        "{align} {dir} {spacing}: {text} {:?}",
+                        block.bounds
+                    );
+                }
+                xml(&p);
+            }
+        }
+    }
 }
 fn table(p: &Presentation) -> &Table {
     p.slides

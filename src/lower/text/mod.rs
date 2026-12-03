@@ -311,6 +311,22 @@ pub(super) fn text_block_ids(
         }
     }
     let aligned = matches!(p.paragraph.alignment.as_str(), "ctr" | "r");
+    if aligned && np.layout.is_none() && ids.len() == np.leaves.len() {
+        // Typst may flatten a stack's first child all the way into the page.
+        // Its paragraph tag still retains the allocated left edge. Together
+        // with the aligned text edges, it determines the lost wrapping width;
+        // using the enclosing page width would center the child over siblings.
+        let left = np.origin.0;
+        let right = if p.paragraph.alignment == "ctr" {
+            p.x + p.right - left
+        } else {
+            p.right
+        };
+        if left >= region.x - 0.01 && right <= region.right() + 0.01 && right > left {
+            region.x = left;
+            region.width = right - left;
+        }
+    }
     let left = if aligned { region.x } else { p.x };
     let width = if aligned {
         region.width
