@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 mod axis;
 mod bubble;
 mod content;
+mod date_axis;
 mod error_bars;
+mod stock;
 
 struct Series<'a> {
     node: Node<'a, 'a>,
@@ -83,6 +85,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     | "areaChart"
                     | "scatterChart"
                     | "bubbleChart"
+                    | "stockChart"
             ),
             "unsupported chart type: {}",
             p.tag_name().name()
@@ -121,7 +124,10 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 values.iter().flatten().all(|v| v.is_finite()),
                 "non-finite chart values"
             );
-            if bubbles || content::blanks(chart, *p) == "zero" {
+            if bubbles
+                || p.tag_name().name() == "stockChart"
+                || content::blanks(chart, *p) == "zero"
+            {
                 values.iter_mut().for_each(|v| {
                     v.get_or_insert(0.);
                 });
@@ -369,6 +375,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         };
         let bubble_scale = bubbles.as_ref().map(|b| b.scale(series, bounds));
         let area_chart = kind.tag_name().name() == "areaChart";
+        let stock_chart = kind.tag_name().name() == "stockChart";
         let x_axis = if scatter {
             own_axes.first().copied()
         } else {
@@ -561,14 +568,30 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         {
             draw_x_axis(ctx, &mut out, axis, xs, area, &base)?;
         }
+        let mid_category = n > 1
+            && ((area_chart
+                && value_axis.is_none_or(|a| val(a, "crossBetween", "midCat") != "between"))
+                || (stock_chart
+                    && value_axis.is_some_and(|a| val(a, "crossBetween", "between") == "midCat")));
+        let dates = date_axis::Categories::read(
+            cat_axis,
+            &series[0],
+            mid_category,
+            flag(root, "date1904", false),
+        )?;
         let cat_position = |i: usize| {
+            if let Some(dates) = &dates {
+                let f = dates.fraction(i, cat_reversed);
+                return if horizontal {
+                    area.y + f * area.height
+                } else {
+                    area.x + f * area.width
+                };
+            }
             let i = if cat_reversed { n - 1 - i } else { i };
             if horizontal {
                 area.y + (i as f64 + 0.5) / n as f64 * area.height
-            } else if area_chart
-                && n > 1
-                && value_axis.is_none_or(|a| val(a, "crossBetween", "midCat") != "between")
-            {
+            } else if mid_category {
                 area.x + i as f64 / (n - 1) as f64 * area.width
             } else {
                 area.x + (i as f64 + 0.5) / n as f64 * area.width
@@ -580,9 +603,34 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         {
             let style = text_style(ctx, axis, &base)?;
             if val(axis, "tickLblPos", "nextTo") != "none" {
-                for i in 0..n {
-                    let c = cat_position(i);
-                    let text = categories.get(i).map(String::as_str).unwrap_or("");
+                let labels = dates.as_ref().map_or_else(
+                    || {
+                        (0..n)
+                            .map(|i| {
+                                (
+                                    cat_position(i),
+                                    categories.get(i).cloned().unwrap_or_default(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    |dates| {
+                        dates
+                            .labels(cat_reversed)
+                            .map(|(f, label)| {
+                                (
+                                    if horizontal {
+                                        area.y + f * area.height
+                                    } else {
+                                        area.x + f * area.width
+                                    },
+                                    label,
+                                )
+                            })
+                            .collect()
+                    },
+                );
+                for (c, text) in labels {
                     let b = if horizontal {
                         Rect {
                             x: bounds.x,
@@ -602,7 +650,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                         &mut out,
                         &ctx.source,
                         b,
-                        text,
+                        &text,
                         &style,
                         if horizontal { "r" } else { "ctr" },
                     );
@@ -632,12 +680,13 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             let mut bottom = Vec::new();
             let style = val(*kind, "scatterStyle", "marker");
             let smoothed = (scatter && bubbles.is_none() && style.starts_with("smooth"))
-                || flag(s.node, "smooth", flag(*kind, "smooth", false));
-            if smoothed {
+                || flag(s.node, "smooth", flag(*kind, "smooth", stock_chart));
+            if smoothed && (!stock_chart || s.stroke.is_some()) {
                 ctx.issue("unsupported_pptx_chart", "Smoothed chart interpolation is unsupported; the curve is omitted and cached points/markers are retained.");
             }
             let connected = bubbles.is_none()
                 && !smoothed
+                && (!stock_chart || s.stroke.is_some())
                 && (!scatter || matches!(style, "line" | "lineMarker"));
             for (i, v) in s.values.iter().enumerate() {
                 if bubbles.as_ref().is_some_and(|b| !b.visible(s, i)) {
@@ -691,6 +740,16 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     || cat_position(i),
                     |xs| area.x + xs.fraction(x) * area.width,
                 );
+                let category_visible = dates.is_none()
+                    || (if horizontal {
+                        area.y..=area.bottom()
+                    } else {
+                        area.x..=area.right()
+                    })
+                    .contains(&cp);
+                if !cp.is_finite() || (!category_visible && kind.tag_name().name() == "barChart") {
+                    continue;
+                }
                 let mut at = if horizontal {
                     [coord(top), cp]
                 } else {
@@ -703,6 +762,9 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     } else {
                         area.width / n as f64
                     };
+                    let band = dates.as_ref().map_or(band, |dates| {
+                        (if horizontal { area.height } else { area.width }) / dates.bands
+                    });
                     let count = if stacked { 1 } else { series.len() };
                     let width = band / (count as f64 + gap.max(0.));
                     let offset = if stacked {
@@ -755,12 +817,17 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                         bottom.push([cp, coord(base_value)]);
                     }
                     if !area_chart
+                        && category_visible
                         && scale.contains(top)
                         && x_scale.as_ref().is_none_or(|xs| xs.contains(x))
                     {
                         let default_marker =
                             scatter && matches!(style, "marker" | "lineMarker" | "smoothMarker");
-                        marker(ctx, &mut annotations, s, i, at, default_marker)?;
+                        if stock_chart {
+                            stock::marker(ctx, &mut annotations, s, si, i, at)?;
+                        } else {
+                            marker(ctx, &mut annotations, s, i, at, default_marker)?;
+                        }
                     }
                 }
                 for errors in &s.errors {
@@ -771,7 +838,9 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     };
                     errors.draw(&mut annotations, i, center, at, error_scale, area);
                 }
-                if (scale.contains(top) && x_scale.as_ref().is_none_or(|xs| xs.contains(x)))
+                if (category_visible
+                    && scale.contains(top)
+                    && x_scale.as_ref().is_none_or(|xs| xs.contains(x)))
                     || bubble_radius.is_some_and(|r| bubble::intersects(at, r, area))
                 {
                     data_label(
@@ -799,6 +868,26 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     area,
                 );
             }
+        }
+        if stock_chart {
+            stock::draw(
+                ctx,
+                &mut out,
+                *kind,
+                series,
+                &scale,
+                area,
+                n,
+                dates.as_ref().map_or(
+                    if mid_category {
+                        (n - 1) as f64
+                    } else {
+                        n as f64
+                    },
+                    |dates| dates.bands,
+                ),
+                cat_position,
+            );
         }
         out.extend(annotations);
     }
@@ -1711,7 +1800,22 @@ fn format_category(value: f64, format: &str, date1904: bool) -> String {
     let format = format.to_ascii_lowercase();
     if matches!(
         format.as_str(),
-        "m/d/yyyy" | "mm/dd/yyyy" | "yyyy-mm-dd" | "yyyy/m/d" | "d/m/yyyy" | "dd/mm/yyyy"
+        "m/d/yyyy"
+            | "mm/dd/yyyy"
+            | "yyyy-mm-dd"
+            | "yyyy/m/d"
+            | "d/m/yyyy"
+            | "dd/mm/yyyy"
+            | "m/d/yy"
+            | "mm/dd/yy"
+            | "d-mmm"
+            | "d-mmm-yy"
+            | "mmm-yy"
+            | "mmm"
+            | "mmmm"
+            | "yyyy"
+            | "m/d"
+            | "mm/dd"
     ) && (0.0..=2_958_465.0).contains(&value)
     {
         let mut day = value.floor() as i32;
@@ -1752,7 +1856,31 @@ fn format_category(value: f64, format: &str, date1904: bool) -> String {
             }
             (month + 1, day + 1)
         };
+        let month_name = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ][month - 1];
         return match format.as_str() {
+            "m/d/yy" => format!("{month}/{date}/{:02}", year % 100),
+            "mm/dd/yy" => format!("{month:02}/{date:02}/{:02}", year % 100),
+            "m/d" => format!("{month}/{date}"),
+            "mm/dd" => format!("{month:02}/{date:02}"),
+            "d-mmm" => format!("{date}-{}", &month_name[..3]),
+            "d-mmm-yy" => format!("{date}-{}-{:02}", &month_name[..3], year % 100),
+            "mmm-yy" => format!("{}-{:02}", &month_name[..3], year % 100),
+            "mmm" => month_name[..3].into(),
+            "mmmm" => month_name.into(),
+            "yyyy" => year.to_string(),
             "mm/dd/yyyy" => format!("{month:02}/{date:02}/{year}"),
             "yyyy-mm-dd" => format!("{year}-{month:02}-{date:02}"),
             "yyyy/m/d" => format!("{year}/{month}/{date}"),
