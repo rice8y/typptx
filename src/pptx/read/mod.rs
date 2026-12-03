@@ -1,6 +1,7 @@
 //! Read package relationships and resolve slide inheritance into the shared IR.
 mod animation;
 mod chart;
+mod chart_drawing;
 mod diagram;
 mod geometry;
 mod inheritance;
@@ -699,7 +700,7 @@ fn read_elements<'a>(
             continue;
         }
         let layers = inheritance::layers(node, ancestors);
-        let result = read_element(ctx, node, &layers, text_roots, depth);
+        let result = read_element(ctx, node, &layers, text_roots, depth, None);
         match result {
             Ok(mut elements) => {
                 if let Some(link) = properties
@@ -757,7 +758,9 @@ fn read_element<'a>(
     layers: &[Node<'a, 'a>],
     text_roots: &[Node<'a, 'a>],
     depth: usize,
+    anchor_bounds: Option<Rect>,
 ) -> Result<Vec<Element>> {
+    ensure!(depth < 64, "PPTX object nesting exceeds 64 levels");
     let name = node.tag_name().name();
     ensure!(
         supported_element(node),
@@ -779,7 +782,10 @@ fn read_element<'a>(
         }
         let props = child(node, "grpSpPr").context("group has no properties")?;
         let transform = child(props, "xfrm").context("group has no transform")?;
-        let mut bounds = geometry::bounds(transform)?;
+        let mut bounds = match anchor_bounds {
+            Some(bounds) => bounds,
+            None => geometry::bounds(transform)?,
+        };
         let off = child(transform, "chOff").context("group has no child offset")?;
         let ext = child(transform, "chExt").context("group has no child extent")?;
         let mut content_bounds = Rect {
@@ -822,16 +828,19 @@ fn read_element<'a>(
         matches!(name, "sp" | "cxnSp" | "pic" | "graphicFrame"),
         "unsupported slide object: {name}"
     );
-    let transform = layers
-        .iter()
-        .rev()
-        .find_map(|n| {
-            child(*n, "spPr")
-                .and_then(|p| child(p, "xfrm"))
-                .or_else(|| child(*n, "xfrm"))
-        })
-        .context("shape has no transform, including its layout/master")?;
-    let bounds = geometry::bounds(transform)?;
+    let transform = layers.iter().rev().find_map(|n| {
+        child(*n, "spPr")
+            .and_then(|p| child(p, "xfrm"))
+            .or_else(|| child(*n, "xfrm"))
+    });
+    // Chart Drawing anchors supply the frame even when spPr omits xfrm.
+    // An optional xfrm still supplies rotation and reflection.
+    let bounds = match anchor_bounds {
+        Some(bounds) => bounds,
+        None => geometry::bounds(
+            transform.context("shape has no transform, including its layout/master")?,
+        )?,
+    };
     let mut elements = match name {
         "sp" | "cxnSp" => {
             let props: Vec<_> = layers.iter().filter_map(|n| child(*n, "spPr")).collect();
@@ -900,7 +909,7 @@ fn read_element<'a>(
                     geom,
                     bounds,
                     source.as_deref(),
-                    Some(transform),
+                    transform,
                 )?);
             }
             if fill.is_some() || stroke.is_some() {
@@ -927,13 +936,7 @@ fn read_element<'a>(
                 );
                 if background.tag_name().name() == "blipFill" {
                     elements.push(picture(
-                        ctx,
-                        node,
-                        background,
-                        geom,
-                        bounds,
-                        None,
-                        Some(transform),
+                        ctx, node, background, geom, bounds, None, transform,
                     )?);
                 } else {
                     ctx.check_gradient(background);
@@ -942,15 +945,7 @@ fn read_element<'a>(
                     }
                 }
             }
-            elements.push(picture(
-                ctx,
-                node,
-                fill,
-                geom,
-                bounds,
-                None,
-                Some(transform),
-            )?);
+            elements.push(picture(ctx, node, fill, geom, bounds, None, transform)?);
             if let Some(line) = properties.and_then(|n| child(n, "ln")) {
                 ctx.check_gradient(line);
                 if let Some(stroke) = ctx.theme.stroke(line, None) {
@@ -966,7 +961,7 @@ fn read_element<'a>(
             if let Some(table) = child(data, "tbl") {
                 vec![Element::Table(table::read(ctx, table, bounds)?)]
             } else if let Some(chart) = child(data, "chart") {
-                chart::read(ctx, chart, bounds)?
+                chart::read(ctx, chart, bounds, depth + 1)?
             } else if data.attribute("uri").is_some_and(diagram::namespace) {
                 diagram::read(ctx, data, bounds, depth)?
             } else {
@@ -978,7 +973,9 @@ fn read_element<'a>(
         }
         _ => unreachable!(),
     };
-    elements = transform_elements(elements, transform, bounds);
+    if let Some(transform) = transform {
+        elements = transform_elements(elements, transform, bounds);
+    }
     if diagram::drawing_node(node)
         && child(node, "txBody").is_some()
         && let Some(text_transform) = child(node, "txXfrm")
