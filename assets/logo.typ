@@ -305,7 +305,7 @@
           weight: "bold",
           fill: muted,
         )[
-          Typst in. PowerPoint out.
+          Typst ↔ PowerPoint
         ]
       ]
     ],
