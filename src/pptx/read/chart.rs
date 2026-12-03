@@ -12,16 +12,19 @@ mod content;
 mod date_axis;
 mod error_bars;
 mod stock;
+mod trendline;
 
 struct Series<'a> {
     node: Node<'a, 'a>,
     name: String,
     categories: Vec<String>,
+    dates: Option<date_axis::Data>,
     values: Vec<Option<f64>>,
     x_values: Vec<Option<f64>>,
     bubble_sizes: Option<Vec<Option<f64>>>,
     range_labels: Option<Vec<Option<String>>>,
     errors: Vec<error_bars::ErrorBars>,
+    trendlines: Vec<trendline::Trendline<'a>>,
     fill: Brush,
     stroke: Option<Stroke>,
 }
@@ -92,7 +95,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         );
     }
     for n in plot.descendants().filter(|n| content::visible(*n)) {
-        if matches!(n.tag_name().name(), "trendline" | "multiLvlStrRef") {
+        if n.tag_name().name() == "multiLvlStrRef" {
             ctx.issue(
                 "unsupported_pptx_chart",
                 format!("Chart feature {} is not imported.", n.tag_name().name()),
@@ -107,6 +110,11 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         if bubbles {
             bubble::Options::read(*p)?;
         }
+        let cat_axis = children(plot, "dateAx").find(|axis| {
+            children(*p, "axId").any(|id| {
+                id.attribute("val") == child(*axis, "axId").and_then(|n| n.attribute("val"))
+            })
+        });
         for n in children(*p, "ser") {
             let scatter = xy_plot(*p);
             let data = child(n, if scatter { "yVal" } else { "val" })
@@ -201,18 +209,22 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 })
                 .map(cache)
                 .transpose()?;
-            series.push(Series {
+            let mut s = Series {
                 node: n,
                 name,
                 categories,
+                dates: date_axis::Data::read(cat_axis, n, flag(root, "date1904", false))?,
                 values,
                 x_values,
                 bubble_sizes,
                 range_labels,
                 errors,
+                trendlines: Vec::new(),
                 fill,
                 stroke,
-            });
+            };
+            s.trendlines = trendline::Trendline::read(ctx, &s, *p);
+            series.push(s);
             series_index += 1;
         }
         groups.push((*p, series));
@@ -573,29 +585,45 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 && value_axis.is_none_or(|a| val(a, "crossBetween", "midCat") != "between"))
                 || (stock_chart
                     && value_axis.is_some_and(|a| val(a, "crossBetween", "between") == "midCat")));
-        let dates = date_axis::Categories::read(
-            cat_axis,
-            &series[0],
-            mid_category,
-            flag(root, "date1904", false),
-        )?;
-        let cat_position = |i: usize| {
-            if let Some(dates) = &dates {
-                let f = dates.fraction(i, cat_reversed);
-                return if horizontal {
-                    area.y + f * area.height
-                } else {
-                    area.x + f * area.width
-                };
+        let shared_categories: Vec<_> = groups
+            .iter()
+            .filter(|(plot, _)| {
+                *plot == *kind || cat_axis.is_some_and(|axis| shares_axis(*plot, axis))
+            })
+            .flat_map(|(_, series)| series)
+            .collect();
+        let dates = date_axis::Categories::read(cat_axis, &shared_categories, mid_category)?;
+        let (mut cat_low, mut cat_high): (f64, f64) = if mid_category {
+            (1., n as f64)
+        } else {
+            (0.5, n as f64 + 0.5)
+        };
+        for s in &shared_categories {
+            for trend in &s.trendlines {
+                let [low, high] = trend.domain();
+                cat_low = cat_low.min(low);
+                cat_high = cat_high.max(high);
             }
-            let i = if cat_reversed { n - 1 - i } else { i };
+        }
+        let cat_coordinate = |value: f64| {
+            let f = dates.as_ref().map_or_else(
+                || {
+                    let f = (value - cat_low) / (cat_high - cat_low);
+                    if cat_reversed { 1. - f } else { f }
+                },
+                |dates| dates.fraction(value, cat_reversed),
+            );
             if horizontal {
-                area.y + (i as f64 + 0.5) / n as f64 * area.height
-            } else if mid_category {
-                area.x + i as f64 / (n - 1) as f64 * area.width
+                area.y + f * area.height
             } else {
-                area.x + (i as f64 + 0.5) / n as f64 * area.width
+                area.x + f * area.width
             }
+        };
+        let cat_position = |s: &Series<'_>, i: usize| {
+            let value = s.dates.as_ref().map_or(Some((i + 1) as f64), |dates| {
+                dates.positions.get(i).copied()
+            });
+            value.map_or(f64::NAN, cat_coordinate)
         };
         if let Some(axis) = cat_axis
             && drawn_axes.insert(val(axis, "axId", ""))
@@ -608,7 +636,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                         (0..n)
                             .map(|i| {
                                 (
-                                    cat_position(i),
+                                    cat_position(&series[0], i),
                                     categories.get(i).cloned().unwrap_or_default(),
                                 )
                             })
@@ -737,7 +765,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 };
                 let top = base_value + v;
                 let cp = x_scale.as_ref().map_or_else(
-                    || cat_position(i),
+                    || cat_position(s, i),
                     |xs| area.x + xs.fraction(x) * area.width,
                 );
                 let category_visible = dates.is_none()
@@ -758,9 +786,9 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 let mut bubble_radius = None;
                 if kind.tag_name().name() == "barChart" {
                     let band = if horizontal {
-                        area.height / n as f64
+                        area.height / (cat_high - cat_low)
                     } else {
-                        area.width / n as f64
+                        area.width / (cat_high - cat_low)
                     };
                     let band = dates.as_ref().map_or(band, |dates| {
                         (if horizontal { area.height } else { area.width }) / dates.bands
@@ -886,19 +914,41 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     },
                     |dates| dates.bands,
                 ),
-                cat_position,
+                |i| cat_position(&series[0], i),
             );
+        }
+        for trend in series.iter().flat_map(|s| &s.trendlines) {
+            trend.draw(
+                ctx,
+                &mut out,
+                area,
+                bounds,
+                |[x, y]| {
+                    let cp = x_scale.as_ref().map_or_else(
+                        || cat_coordinate(x),
+                        |xs| area.x + xs.trend_fraction(x) * area.width,
+                    );
+                    let f = scale.trend_fraction(y);
+                    if horizontal {
+                        [area.x + f * area.width, cp]
+                    } else {
+                        [cp, area.bottom() - f * area.height]
+                    }
+                },
+                &base,
+            )?;
         }
         out.extend(annotations);
     }
     if let Some(legend) = legend {
         let style = text_style(ctx, legend, &base)?;
-        let entries: Vec<_> = if pie {
+        let mut entries: Vec<_> = if pie {
             (0..first_series.values.len())
                 .map(|i| {
                     (
                         first_series.categories.get(i).cloned().unwrap_or_default(),
-                        point_fill(ctx, first_series, i, true),
+                        Some(point_fill(ctx, first_series, i, true)),
+                        None,
                     )
                 })
                 .collect()
@@ -906,13 +956,31 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             groups
                 .iter()
                 .flat_map(|(_, s)| s)
-                .map(|s| (s.name.clone(), s.fill.clone()))
+                .map(|s| (s.name.clone(), Some(s.fill.clone()), None))
                 .collect()
         };
+        if !pie {
+            entries.extend(
+                groups
+                    .iter()
+                    .flat_map(|(_, s)| s)
+                    .flat_map(|s| &s.trendlines)
+                    .map(|t| (t.name.clone(), None, t.stroke.clone())),
+            );
+        }
+        let entries: Vec<_> = entries
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, entry)| {
+                (!children(legend, "legendEntry")
+                    .any(|n| value(n, "idx", -1.) == i as f64 && flag(n, "delete", false)))
+                .then_some(entry)
+            })
+            .collect();
         let vertical = matches!(legend_pos, "r" | "l" | "tr");
         let widths: Vec<_> = entries
             .iter()
-            .map(|(name, _)| (name.chars().count() as f64 * style.size * 0.5 + 16.).max(28.))
+            .map(|(name, _, _)| (name.chars().count() as f64 * style.size * 0.5 + 16.).max(28.))
             .collect();
         let total: f64 = widths.iter().sum();
         let mut x = if vertical {
@@ -931,7 +999,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         } else {
             bounds.bottom() - style.size - 8.
         };
-        for ((name, fill), width) in entries.iter().zip(widths) {
+        for ((name, fill, stroke), width) in entries.iter().zip(widths) {
             rectangle(
                 &mut out,
                 Rect {
@@ -940,9 +1008,18 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     width: 5.,
                     height: 5.,
                 },
-                Some(fill.clone()),
+                fill.clone(),
                 None,
             );
+            if stroke.is_some() {
+                polyline(
+                    &mut out,
+                    vec![[x, y + style.size * 0.6], [x + 6., y + style.size * 0.6]],
+                    None,
+                    stroke.clone(),
+                    false,
+                );
+            }
             label(
                 &mut out,
                 &ctx.source,
@@ -1426,6 +1503,14 @@ fn axis_data(
             }
         }
     }
+    values.extend(
+        s.trendlines
+            .iter()
+            .flat_map(|t| &t.points)
+            .flatten()
+            .map(|p| p[usize::from(!x_values)])
+            .filter(|v| !logarithmic || *v > 0.),
+    );
     Ok(values)
 }
 
@@ -1434,6 +1519,15 @@ fn data_range(kind: Node<'_, '_>, series: &[Series<'_>]) -> (f64, f64) {
     let stacked = matches!(grouping, "stacked" | "percentStacked");
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
     let (mut low, mut high) = (0.0_f64, 0.0_f64);
+    for point in series
+        .iter()
+        .flat_map(|s| &s.trendlines)
+        .flat_map(|t| &t.points)
+        .flatten()
+    {
+        low = low.min(point[1]);
+        high = high.max(point[1]);
+    }
     for i in 0..n {
         let (mut positive, mut negative) = (0.0_f64, 0.0_f64);
         for s in series {
@@ -1816,6 +1910,7 @@ fn format_category(value: f64, format: &str, date1904: bool) -> String {
             | "yyyy"
             | "m/d"
             | "mm/dd"
+            | "mm-dd"
     ) && (0.0..=2_958_465.0).contains(&value)
     {
         let mut day = value.floor() as i32;
@@ -1875,6 +1970,7 @@ fn format_category(value: f64, format: &str, date1904: bool) -> String {
             "mm/dd/yy" => format!("{month:02}/{date:02}/{:02}", year % 100),
             "m/d" => format!("{month}/{date}"),
             "mm/dd" => format!("{month:02}/{date:02}"),
+            "mm-dd" => format!("{month:02}-{date:02}"),
             "d-mmm" => format!("{date}-{}", &month_name[..3]),
             "d-mmm-yy" => format!("{date}-{}-{:02}", &month_name[..3], year % 100),
             "mmm-yy" => format!("{}-{:02}", &month_name[..3], year % 100),
