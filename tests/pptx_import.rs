@@ -59,6 +59,9 @@ mod trendlines;
 #[path = "pptx_import/chart_categories.rs"]
 mod chart_categories;
 
+#[path = "pptx_import/chart_picture_markers.rs"]
+mod chart_picture_markers;
+
 #[path = "pptx_import/diagrams.rs"]
 mod diagrams;
 

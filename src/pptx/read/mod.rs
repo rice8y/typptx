@@ -1035,6 +1035,21 @@ fn picture(
         child(fill, "tile").is_none() && child(fill, "stretch").is_some(),
         "tiled pictures are unsupported"
     );
+    stretched_picture(ctx, node, fill, geometry, bounds, source_part, transform)
+}
+
+// Picture chart markers use one stretched image even when their blipFill
+// contains tile settings. Ordinary shape and picture fills validate that mode
+// in `picture` before reaching this shared crop/effect implementation.
+fn stretched_picture(
+    ctx: &mut Context<'_>,
+    node: Node<'_, '_>,
+    fill: Node<'_, '_>,
+    geometry: Option<Node<'_, '_>>,
+    bounds: Rect,
+    source_part: Option<&str>,
+    transform: Option<Node<'_, '_>>,
+) -> Result<Element> {
     let offsets = |n| {
         [
             percent(n, "l", 0.),
