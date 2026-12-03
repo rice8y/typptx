@@ -230,11 +230,14 @@ pub(super) fn children<'a, 'b>(
 }
 
 pub(super) fn supported_element(node: Node<'_, '_>) -> bool {
+    // Reading a saved diagram drawing does not implement the DiagramML layout
+    // engine. Keep these namespaces out of mce::understood so a cached import
+    // cannot cause an unsupported AlternateContent choice to replace a fallback.
     node.is_element()
         && node
             .tag_name()
             .namespace()
-            .is_none_or(super::mce::understood)
+            .is_none_or(|ns| super::mce::understood(ns) || ns == super::diagram::DRAWING)
 }
 
 pub(super) fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {

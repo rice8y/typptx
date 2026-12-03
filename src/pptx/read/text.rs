@@ -35,6 +35,7 @@ pub(super) fn block<'a>(
 ) -> Result<TextBlock> {
     let shape = *layers.last().unwrap();
     let body = child(shape, "txBody").unwrap();
+    let diagram_style = super::diagram::text_style(shape, roots)?;
     let default_role = if layers
         .iter()
         .any(|n| super::inheritance::placeholder(*n).is_some())
@@ -76,7 +77,10 @@ pub(super) fn block<'a>(
     let mut base = base_style(ctx);
     for layer in layers {
         if *layer == shape
-            && let Some(style) = child(*layer, "style").and_then(|n| child(n, "fontRef"))
+            && let Some(style) = diagram_style
+                .and_then(|n| super::diagram::child(n, "style"))
+                .and_then(|n| child(n, "fontRef"))
+                .or_else(|| child(*layer, "style").and_then(|n| child(n, "fontRef")))
         {
             base.font = if style.attribute("idx") == Some("major") {
                 ctx.theme.major.clone()
@@ -151,6 +155,9 @@ pub(super) fn block<'a>(
             .filter_map(|n| child(*n, "txBody").and_then(|b| child(b, "bodyPr")))
             .collect::<Vec<_>>(),
     );
+    if let Some(properties) = diagram_style.and_then(|n| super::diagram::child(n, "txPr")) {
+        ctx.check_property_effects(&[properties]);
+    }
     let paragraphs =
         paragraphs_with_reduction(ctx, body, &styles, Some(base), line_space_reduction)?;
     let placeholder = (role != "other").then(|| role.to_owned());
