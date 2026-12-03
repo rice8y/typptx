@@ -83,6 +83,8 @@ Annotations attached to charts (`userShapes`) are imported as editable text, sha
 
 Bubble charts with cached X, Y, and size values are imported as editable circles and labels. Area- and diameter-based sizing, bubble scale, negative sizes, point formatting, and X/Y error bars are supported. Bubbles are clipped to the plot area; 3D shading is approximated with flat circles and reported in diagnostics.
 
+Stock charts are imported as editable high/low lines, candlestick bodies, markers, and labels. Body spacing and formatting, missing values, reversed axes, calendar date spacing, and combinations with volume columns are supported. Smoothed series curves and picture markers remain unsupported and are reported in diagnostics; other chart marks are retained.
+
 The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
 
 ### Themes and slide masters

@@ -50,6 +50,9 @@ mod chart_drawings;
 #[path = "pptx_import/bubble_charts.rs"]
 mod bubble_charts;
 
+#[path = "pptx_import/stock_charts.rs"]
+mod stock_charts;
+
 #[path = "pptx_import/diagrams.rs"]
 mod diagrams;
 
@@ -2011,7 +2014,7 @@ fn cached_charts_become_native_marks_labels_and_legends() {
 #[test]
 fn charts_without_cached_data_and_unknown_plot_types_stay_diagnosed() {
     for chart in [
-        "<c:stockChart/>",
+        "<c:surfaceChart/>",
         "<c:barChart><c:ser><c:val><c:numRef><c:f>Sheet1!A1</c:f></c:numRef></c:val></c:ser></c:barChart>",
         "<c:lineChart><c:ser><c:val><c:numLit><c:pt idx=\"1000000000\"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>",
     ] {
