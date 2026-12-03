@@ -162,7 +162,7 @@ pub(super) fn read(
             .and_then(|n| super::package::child(n, "xfrm"))
             .is_some()
         {
-            elements = super::read_element(ctx, tree, &[tree], &roots, depth + 1)?;
+            elements = super::read_element(ctx, tree, &[tree], &roots, depth + 1, None)?;
         } else {
             ctx.check_effects(&[tree]);
             super::read_elements(ctx, tree, &[], &roots, false, depth + 1, &mut elements)?;

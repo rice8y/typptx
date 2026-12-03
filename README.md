@@ -79,6 +79,8 @@ SmartArt with a saved drawing is imported as editable shapes, text, and lists. T
 
 Picture brightness and contrast (`lum`) are applied to raster image assets while preserving transparency. Neutral settings preserve the original media bytes. Nonzero corrections on vector images remain unsupported, and the original correction settings are not retained for editing.
 
+Annotations attached to charts (`userShapes`) are imported as editable text, shapes, and pictures above the chart, with their relative or absolute anchor sizes and drawing order preserved. They become separate slide objects, so resizing a chart after conversion does not automatically resize its annotations.
+
 The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
 
 ### Themes and slide masters

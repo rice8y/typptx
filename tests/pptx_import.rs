@@ -44,6 +44,9 @@ mod text_inheritance;
 #[path = "pptx_import/charts.rs"]
 mod charts;
 
+#[path = "pptx_import/chart_drawings.rs"]
+mod chart_drawings;
+
 #[path = "pptx_import/diagrams.rs"]
 mod diagrams;
 

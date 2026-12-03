@@ -264,7 +264,7 @@ pub(super) fn number(node: Node<'_, '_>, name: &str, default: f64) -> f64 {
     node.attribute(name).and_then(scalar).unwrap_or(default)
 }
 
-fn scalar(value: &str) -> Option<f64> {
+pub(super) fn scalar(value: &str) -> Option<f64> {
     value
         .trim_matches([' ', '\t', '\r', '\n'])
         .parse::<f64>()

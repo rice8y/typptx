@@ -26,7 +26,9 @@ pub(super) fn read(
     ctx: &mut Context<'_>,
     reference: Node<'_, '_>,
     bounds: Rect,
+    depth: usize,
 ) -> Result<Vec<Element>> {
+    ensure!(depth < 64, "PPTX chart nesting exceeds 64 levels");
     let id = rel_id(reference, "id").context("chart has no relationship ID")?;
     let rel = ctx.rels.get(id).context("chart relationship is missing")?;
     ensure!(
@@ -39,7 +41,15 @@ pub(super) fn read(
     let previous = ctx.theme.clone();
     let result = (|| {
         ctx.theme.apply_override(ctx.package, &chart_rels)?;
-        read_chart(ctx, doc.root_element(), bounds)
+        let root = doc.root_element();
+        let mut elements = read_chart(ctx, root, bounds)?;
+        if let Some(reference) = child(root, "userShapes") {
+            match super::chart_drawing::read(ctx, reference, &chart_rels, bounds, depth) {
+                Ok(drawing) => elements.extend(drawing),
+                Err(error) => ctx.issue("unsupported_pptx_chart_drawing", format!("{error:#}")),
+            }
+        }
+        Ok(elements)
     })();
     ctx.theme = previous;
     result
