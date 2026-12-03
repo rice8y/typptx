@@ -1,6 +1,7 @@
 //! Read package relationships and resolve slide inheritance into the shared IR.
 mod animation;
 mod chart;
+mod diagram;
 mod geometry;
 mod inheritance;
 mod line_ends;
@@ -681,8 +682,10 @@ fn read_elements<'a>(
         ctx.source = format!(
             "{}#{}",
             ctx.part,
-            properties
-                .and_then(|n| n.attribute("id"))
+            diagram::drawing_node(node)
+                .then(|| node.attribute("modelId"))
+                .flatten()
+                .or_else(|| properties.and_then(|n| n.attribute("id")))
                 .unwrap_or("unknown")
         );
         if properties.is_some_and(|n| boolean(n, "hidden", false))
@@ -762,7 +765,7 @@ fn read_element<'a>(
         node.tag_name().namespace()
     );
     ctx.check_effects(layers);
-    if name == "grpSp" {
+    if name == "grpSp" || (name == "spTree" && diagram::drawing_node(node)) {
         let mut elements = Vec::new();
         let record_targets = ctx.record_targets;
         let source = ctx.source.clone();
@@ -904,7 +907,9 @@ fn read_element<'a>(
                 elements.extend(geometry::shapes(geom, bounds, fill, stroke)?);
                 ends.apply(&mut elements)?;
             }
-            if child(node, "txBody").is_some() {
+            if child(node, "txBody").is_some()
+                && !(diagram::drawing_node(node) && child(node, "txXfrm").is_some())
+            {
                 elements.push(Element::Text(text::block(ctx, layers, text_roots, bounds)?));
             }
             elements
@@ -962,6 +967,8 @@ fn read_element<'a>(
                 vec![Element::Table(table::read(ctx, table, bounds)?)]
             } else if let Some(chart) = child(data, "chart") {
                 chart::read(ctx, chart, bounds)?
+            } else if data.attribute("uri").is_some_and(diagram::namespace) {
+                diagram::read(ctx, data, bounds, depth)?
             } else {
                 bail!(
                     "unsupported graphic frame: {}",
@@ -971,6 +978,23 @@ fn read_element<'a>(
         }
         _ => unreachable!(),
     };
+    elements = transform_elements(elements, transform, bounds);
+    if diagram::drawing_node(node)
+        && child(node, "txBody").is_some()
+        && let Some(text_transform) = child(node, "txXfrm")
+    {
+        let text_bounds = geometry::bounds(text_transform)?;
+        let text = Element::Text(text::block(ctx, layers, text_roots, text_bounds)?);
+        elements.extend(transform_elements(vec![text], text_transform, text_bounds));
+    }
+    Ok(elements)
+}
+
+fn transform_elements(
+    mut elements: Vec<Element>,
+    transform: Node<'_, '_>,
+    bounds: Rect,
+) -> Vec<Element> {
     let rotation = number(transform, "rot", 0.) / 60_000.;
     let flip_x = boolean(transform, "flipH", false);
     let flip_y = boolean(transform, "flipV", false);
@@ -998,7 +1022,7 @@ fn read_element<'a>(
             elements,
         }))];
     }
-    Ok(elements)
+    elements
 }
 
 fn picture(

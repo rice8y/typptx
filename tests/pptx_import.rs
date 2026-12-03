@@ -41,6 +41,9 @@ mod text_inheritance;
 #[path = "pptx_import/charts.rs"]
 mod charts;
 
+#[path = "pptx_import/diagrams.rs"]
+mod diagrams;
+
 fn compile(source: &str) -> Presentation {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.typ");

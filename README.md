@@ -75,6 +75,8 @@ Edit `theme/typography.typ` to change fonts, sizes, and spacing.
 
 Text reflows by default; diagrams and ambiguous layouts retain their coordinates. Use `--typst-layout fixed` to preserve source positions throughout.
 
+SmartArt with a saved drawing is imported as editable shapes, text, and lists. The importer uses the saved geometry and resolves text font references from the diagram's data model, layout, and quick style, following [MS-ODRAWXML](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/c36c1152-3aec-45e5-8f16-936da2678e5d).
+
 The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
 
 ### Themes and slide masters
@@ -89,6 +91,7 @@ Repeated backgrounds and decorations become shared PowerPoint slide masters, edi
 - Reflow can exceed a slide's height. Split the content or adjust the theme when compilation reports overflow.
 - Editable equations use Cambria Math. Matrix fences retain source dimensions with invisible sizing elements, but font variants and row spacing can still differ. After shrinking a matrix, its original minimum fence height remains until the equation is regenerated.
 - Imported charts become shapes and labels. Linked workbooks are not evaluated.
+- Imported SmartArt retains its last saved layout as individual objects. Its data model and automatic layout behavior are not preserved; diagrams without a saved drawing are unsupported.
 - Some Office chart features, gradients, and effects, as well as warped WordArt and CJK vertical typesetting, are unsupported.
 - Unsupported PPTX objects stop conversion. Use `--report` for details or `--skip-unsupported` to omit them.
 
