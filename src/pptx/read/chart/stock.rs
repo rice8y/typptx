@@ -143,6 +143,9 @@ pub(super) fn marker(
     index: usize,
     at: [f64; 2],
 ) -> Result<()> {
+    if s.pictures.draw(out, Some(index), at, None) {
+        return Ok(());
+    }
     let point = children(s.node, "dPt")
         .find(|p| value(*p, "idx", -1.) == index as f64)
         .and_then(|p| child(p, "marker"));
@@ -156,13 +159,6 @@ pub(super) fn marker(
         .and_then(|n| n.attribute("val"))
         .unwrap_or(default);
     if symbol == "none" {
-        return Ok(());
-    }
-    if symbol == "picture" {
-        ctx.issue(
-            "unsupported_pptx_chart",
-            "Picture stock-chart markers are unsupported; other chart marks are retained.",
-        );
         return Ok(());
     }
     let symbol = if symbol == "auto" { default } else { symbol };

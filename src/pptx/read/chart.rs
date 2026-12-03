@@ -12,6 +12,7 @@ mod category;
 mod content;
 mod date_axis;
 mod error_bars;
+mod picture_marker;
 mod stock;
 mod trendline;
 
@@ -20,6 +21,7 @@ struct Series<'a> {
     name: String,
     categories: Vec<String>,
     hierarchy: Option<category::Hierarchy>,
+    pictures: picture_marker::Markers,
     dates: Option<date_axis::Data>,
     values: Vec<Option<f64>>,
     x_values: Vec<Option<f64>>,
@@ -44,10 +46,15 @@ pub(super) fn read(
         !rel.external && rel.is_type("chart"),
         "invalid chart relationship"
     );
-    let xml = ctx.package.xml(&rel.target)?;
-    let chart_rels = ctx.package.relationships(&rel.target)?;
+    let chart_part = rel.target.clone();
+    let xml = ctx.package.xml(&chart_part)?;
+    let chart_rels = ctx.package.relationships(&chart_part)?;
     let doc = parse(&xml)?;
     let previous = ctx.theme.clone();
+    // Image references inside a chart belong to the chart part, even if a
+    // slide relationship happens to use the same ID.
+    let previous_rels = std::mem::replace(&mut ctx.rels, chart_rels.clone());
+    let previous_part = std::mem::replace(&mut ctx.part, chart_part);
     let result = (|| {
         ctx.theme.apply_override(ctx.package, &chart_rels)?;
         let root = doc.root_element();
@@ -61,6 +68,8 @@ pub(super) fn read(
         Ok(elements)
     })();
     ctx.theme = previous;
+    ctx.rels = previous_rels;
+    ctx.part = previous_part;
     result
 }
 
@@ -220,6 +229,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     None
                 },
                 hierarchy,
+                pictures: picture_marker::Markers::read(ctx, n),
                 values,
                 x_values,
                 bubble_sizes,
@@ -1019,6 +1029,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                         first_series.categories.get(i).cloned().unwrap_or_default(),
                         Some(point_fill(ctx, first_series, i, true)),
                         None,
+                        None,
                     )
                 })
                 .collect()
@@ -1026,7 +1037,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             groups
                 .iter()
                 .flat_map(|(_, s)| s)
-                .map(|s| (s.name.clone(), Some(s.fill.clone()), None))
+                .map(|s| (s.name.clone(), Some(s.fill.clone()), None, Some(s)))
                 .collect()
         };
         if !pie {
@@ -1035,7 +1046,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     .iter()
                     .flat_map(|(_, s)| s)
                     .flat_map(|s| &s.trendlines)
-                    .map(|t| (t.name.clone(), None, t.stroke.clone())),
+                    .map(|t| (t.name.clone(), None, t.stroke.clone(), None)),
             );
         }
         let entries: Vec<_> = entries
@@ -1050,7 +1061,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         let vertical = matches!(legend_pos, "r" | "l" | "tr");
         let widths: Vec<_> = entries
             .iter()
-            .map(|(name, _, _)| (name.chars().count() as f64 * style.size * 0.5 + 16.).max(28.))
+            .map(|(name, _, _, _)| (name.chars().count() as f64 * style.size * 0.5 + 16.).max(28.))
             .collect();
         let total: f64 = widths.iter().sum();
         let mut x = if vertical {
@@ -1069,18 +1080,27 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         } else {
             bounds.bottom() - style.size - 8.
         };
-        for ((name, fill, stroke), width) in entries.iter().zip(widths) {
-            rectangle(
-                &mut out,
-                Rect {
-                    x,
-                    y: y + style.size * 0.3,
-                    width: 5.,
-                    height: 5.,
-                },
-                fill.clone(),
-                None,
-            );
+        for ((name, fill, stroke, series), width) in entries.iter().zip(widths) {
+            if !series.is_some_and(|s| {
+                s.pictures.draw(
+                    &mut out,
+                    None,
+                    [x + 2.5, y + style.size * 0.3 + 2.5],
+                    Some(5.),
+                )
+            }) {
+                rectangle(
+                    &mut out,
+                    Rect {
+                        x,
+                        y: y + style.size * 0.3,
+                        width: 5.,
+                        height: 5.,
+                    },
+                    fill.clone(),
+                    None,
+                );
+            }
             if stroke.is_some() {
                 polyline(
                     &mut out,
@@ -1669,13 +1689,23 @@ fn marker(
     at: [f64; 2],
     default: bool,
 ) -> Result<()> {
-    let m = children(s.node, "dPt")
+    if s.pictures.draw(out, Some(index), at, None) {
+        return Ok(());
+    }
+    let local = children(s.node, "dPt")
         .find(|p| value(*p, "idx", -1.) == index as f64)
-        .and_then(|p| child(p, "marker"))
-        .or_else(|| child(s.node, "marker"));
-    let symbol = m.map_or(if default { "circle" } else { "none" }, |m| {
-        val(m, "symbol", "circle")
-    });
+        .and_then(|p| child(p, "marker"));
+    let inherited = child(s.node, "marker");
+    let m = local.or(inherited);
+    let symbol = local
+        .and_then(|m| child(m, "symbol"))
+        .or_else(|| inherited.and_then(|m| child(m, "symbol")))
+        .and_then(|n| n.attribute("val"))
+        .unwrap_or(if default || m.is_some() {
+            "circle"
+        } else {
+            "none"
+        });
     if symbol == "none" {
         return Ok(());
     }

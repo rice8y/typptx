@@ -459,7 +459,7 @@ fn stock_clipping_does_not_add_horizontal_edges_at_cut_boundaries() {
 }
 
 #[test]
-fn stock_date_tick_limits_do_not_overflow_and_unsupported_picture_markers_are_reported() {
+fn stock_date_tick_limits_do_not_overflow_and_uncached_picture_markers_are_reported() {
     let date_axes=axes().replace("catAx","dateAx").replace("</c:dateAx>","<c:baseTimeUnit val=\"months\"/><c:majorUnit val=\"2958465\"/><c:majorTimeUnit val=\"years\"/></c:dateAx>");
     let p = pptx::read(&deck(
         &dated_series(&[45000., 45031., 45122.]),
@@ -474,7 +474,7 @@ fn stock_date_tick_limits_do_not_overflow_and_unsupported_picture_markers_are_re
     assert!(
         p.diagnostics
             .iter()
-            .any(|d| d.message.contains("Picture stock-chart"))
+            .any(|d| d.message.contains("Picture chart marker"))
     );
     assert_eq!(body(&p).len(), 3);
 }
