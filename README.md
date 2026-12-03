@@ -77,6 +77,8 @@ Text reflows by default; diagrams and ambiguous layouts retain their coordinates
 
 SmartArt with a saved drawing is imported as editable shapes, text, and lists. The importer uses the saved geometry and resolves text font references from the diagram's data model, layout, and quick style, following [MS-ODRAWXML](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/c36c1152-3aec-45e5-8f16-936da2678e5d).
 
+Picture brightness and contrast (`lum`) are applied to raster image assets while preserving transparency. Neutral settings preserve the original media bytes. Nonzero corrections on vector images remain unsupported, and the original correction settings are not retained for editing.
+
 The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
 
 ### Themes and slide masters

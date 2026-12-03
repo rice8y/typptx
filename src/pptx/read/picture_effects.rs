@@ -8,6 +8,7 @@ enum Effect {
     Grayscale,
     Duotone([u8; 4], [u8; 4]),
     Alpha(f64),
+    Luminance(Box<[u8; 256]>),
     ColorChange {
         from: [u8; 4],
         to: [u8; 4],
@@ -32,6 +33,26 @@ pub(super) fn apply(
         match name {
             "extLst" => {}
             "grayscl" => effects.push(Effect::Grayscale),
+            "lum" if supported_element(node) => {
+                let value = |name| -> Result<f64> {
+                    let default = if node.attribute(name).is_some() {
+                        f64::NAN
+                    } else {
+                        0.
+                    };
+                    let value = percent(node, name, default);
+                    ensure!(
+                        value.is_finite() && (-1. ..=1.).contains(&value),
+                        "invalid picture luminance {name}"
+                    );
+                    Ok(value)
+                };
+                let bright = value("bright")?;
+                let contrast = value("contrast")?;
+                if bright != 0. || contrast != 0. {
+                    effects.push(Effect::Luminance(luminance_map(bright, contrast)));
+                }
+            }
             "alphaModFix" => {
                 let amount = percent(node, "amt", 1.);
                 ensure!(
@@ -132,6 +153,11 @@ pub(super) fn apply(
                     pixel[3] = byte(f64::from(pixel[3]) * alpha / 255.);
                 }
                 Effect::Alpha(amount) => pixel[3] = byte(f64::from(pixel[3]) * amount),
+                Effect::Luminance(ref map) => {
+                    for channel in &mut pixel.0[..3] {
+                        *channel = map[usize::from(*channel)];
+                    }
+                }
             }
         }
     }
@@ -145,4 +171,30 @@ pub(super) fn apply(
     *extension = "png".into();
     *bytes = encoded;
     Ok(())
+}
+
+fn luminance_map(bright: f64, contrast: f64) -> Box<[u8; 256]> {
+    // PowerPoint applies half the brightness offset on either side of contrast,
+    // centered on 50% gray. Positive contrast expands the range; negative
+    // contrast compresses it. Checked against native PowerPoint gray ramps,
+    // including the +/-100% endpoints (which must not use a finite gain cap).
+    Box::new(std::array::from_fn(|value| {
+        let centered = value as f64 / 255. + bright / 2. - 0.5;
+        let scaled = if contrast == 1. {
+            // Limit as contrast approaches 100%; retain the center value when
+            // it lies exactly on the threshold, avoiding 0 * infinity = NaN.
+            if centered == 0. {
+                0.
+            } else {
+                centered.signum() * f64::INFINITY
+            }
+        } else if contrast > 0. {
+            centered / (1. - contrast)
+        } else {
+            centered * (1. + contrast)
+        };
+        ((scaled + 0.5 + bright / 2.) * 255.)
+            .round()
+            .clamp(0., 255.) as u8
+    }))
 }
