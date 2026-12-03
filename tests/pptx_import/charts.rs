@@ -264,7 +264,7 @@ fn filtered_chart_series_do_not_trigger_visible_feature_diagnostics() {
         "",
     );
     assert!(
-        visible
+        !visible
             .diagnostics
             .iter()
             .any(|d| d.code == "unsupported_pptx_chart")

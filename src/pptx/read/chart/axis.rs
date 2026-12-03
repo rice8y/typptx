@@ -95,4 +95,14 @@ impl Scale {
     pub fn contains(&self, value: f64) -> bool {
         (self.low..=self.high).contains(&value)
     }
+
+    pub fn trend_fraction(&self, value: f64) -> f64 {
+        // A prediction can cross zero even when all observed log-axis values
+        // are positive. Keep that endpoint outside the plot for clipping.
+        self.fraction(if self.logarithm.is_some() && value <= 0. {
+            self.low * 1e-12
+        } else {
+            value
+        })
+    }
 }

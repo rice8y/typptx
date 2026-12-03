@@ -53,6 +53,9 @@ mod bubble_charts;
 #[path = "pptx_import/stock_charts.rs"]
 mod stock_charts;
 
+#[path = "pptx_import/trendlines.rs"]
+mod trendlines;
+
 #[path = "pptx_import/diagrams.rs"]
 mod diagrams;
 
