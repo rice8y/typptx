@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 mod axis;
 mod bubble;
+mod category;
 mod content;
 mod date_axis;
 mod error_bars;
@@ -18,6 +19,7 @@ struct Series<'a> {
     node: Node<'a, 'a>,
     name: String,
     categories: Vec<String>,
+    hierarchy: Option<category::Hierarchy>,
     dates: Option<date_axis::Data>,
     values: Vec<Option<f64>>,
     x_values: Vec<Option<f64>>,
@@ -94,14 +96,6 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             p.tag_name().name()
         );
     }
-    for n in plot.descendants().filter(|n| content::visible(*n)) {
-        if n.tag_name().name() == "multiLvlStrRef" {
-            ctx.issue(
-                "unsupported_pptx_chart",
-                format!("Chart feature {} is not imported.", n.tag_name().name()),
-            );
-        }
-    }
     let mut groups = Vec::new();
     let mut series_index = 0;
     for p in &plots {
@@ -140,6 +134,8 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     v.get_or_insert(0.);
                 });
             }
+            let category_source = child(n, if scatter { "xVal" } else { "cat" });
+            let hierarchy = category::Hierarchy::read(category_source, values.len())?;
             let x_values = if scatter {
                 let mut xs = if let Some(source) = child(n, "xVal") {
                     cache(source)?
@@ -165,7 +161,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             } else {
                 Vec::new()
             };
-            let mut categories = child(n, if scatter { "xVal" } else { "cat" })
+            let mut categories = category_source
                 .map(cache)
                 .transpose()?
                 .unwrap_or_else(|| (1..=values.len()).map(|i| Some(i.to_string())).collect())
@@ -183,6 +179,11 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 }
             }
             categories.resize_with(values.len(), String::new);
+            if let Some(hierarchy) = &hierarchy {
+                categories = (0..values.len())
+                    .map(|i| hierarchy.flattened(i).to_owned())
+                    .collect();
+            }
             let name = child(n, "tx")
                 .map(cache)
                 .transpose()?
@@ -213,7 +214,12 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 node: n,
                 name,
                 categories,
-                dates: date_axis::Data::read(cat_axis, n, flag(root, "date1904", false))?,
+                dates: if hierarchy.is_none() {
+                    date_axis::Data::read(cat_axis, n, flag(root, "date1904", false))?
+                } else {
+                    None
+                },
+                hierarchy,
                 values,
                 x_values,
                 bubble_sizes,
@@ -312,6 +318,57 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             }
         }
     }
+    // Reserve room for all visible category tiers before applying an explicit
+    // plot rectangle. Keep title offsets consistent with the added label space.
+    let mut label_space: [f64; 4] = [35., 35., 26., 26.];
+    let mut extra_space: [f64; 4] = [0.; 4];
+    for axis in plot
+        .children()
+        .filter(|n| matches!(n.tag_name().name(), "catAx" | "dateAx"))
+    {
+        if flag(axis, "delete", false) || val(axis, "tickLblPos", "nextTo") == "none" {
+            continue;
+        }
+        let selected = groups.iter().find_map(|(kind, series)| {
+            if matches!(
+                kind.tag_name().name(),
+                "pieChart" | "doughnutChart" | "radarChart"
+            ) {
+                return None;
+            }
+            children(*kind, "axId")
+                .any(|id| {
+                    id.attribute("val") == child(axis, "axId").and_then(|n| n.attribute("val"))
+                })
+                .then(|| {
+                    series
+                        .iter()
+                        .find_map(|s| s.hierarchy.as_ref())
+                        .map(|h| (*kind, h))
+                })
+                .flatten()
+        });
+        if let Some((kind, hierarchy)) = selected {
+            let horizontal =
+                kind.tag_name().name() == "barChart" && val(kind, "barDir", "col") == "bar";
+            let style = text_style(ctx, axis, &base)?;
+            let side = category::side(axis, horizontal);
+            let index = match side {
+                "l" => 0,
+                "r" => 1,
+                "t" => 2,
+                _ => 3,
+            };
+            let space = hierarchy.extent(axis, style.size, horizontal);
+            label_space[index] = label_space[index].max(space);
+            extra_space[index] =
+                extra_space[index].max((space - [35., 15., 12., 23.][index]).max(0.));
+        }
+    }
+    area.x += extra_space[0];
+    area.y += extra_space[2];
+    area.width -= extra_space[0] + extra_space[1];
+    area.height -= extra_space[2] + extra_space[3];
     if let Some(manual) = child(plot, "layout").and_then(|n| child(n, "manualLayout")) {
         area = Rect {
             x: bounds.x + value(manual, "x", (area.x - bounds.x) / bounds.width) * bounds.width,
@@ -351,7 +408,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             child(p, "ln").and_then(|n| ctx.theme.stroke(n, None)),
         );
     }
-    content::draw_axis_titles(ctx, &mut out, &axis_titles, area, &base)?;
+    content::draw_axis_titles(ctx, &mut out, &axis_titles, area, &base, label_space)?;
     let mut axes = BTreeMap::new();
     for axis in plot
         .children()
@@ -630,7 +687,20 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             && !flag(axis, "delete", false)
         {
             let style = text_style(ctx, axis, &base)?;
-            if val(axis, "tickLblPos", "nextTo") != "none" {
+            if val(axis, "tickLblPos", "nextTo") != "none"
+                && let Some(hierarchy) = shared_categories.iter().find_map(|s| s.hierarchy.as_ref())
+            {
+                hierarchy.draw(
+                    ctx,
+                    &mut out,
+                    axis,
+                    area,
+                    n,
+                    cat_coordinate,
+                    horizontal,
+                    &style,
+                )?;
+            } else if val(axis, "tickLblPos", "nextTo") != "none" {
                 let labels = dates.as_ref().map_or_else(
                     || {
                         (0..n)
@@ -1055,6 +1125,11 @@ fn cache(node: Node<'_, '_>) -> Result<Vec<Option<String>>> {
         ["numCache", "strCache", "numLit", "strLit"]
             .iter()
             .find_map(|name| descendant(node, name))
+            .or_else(|| {
+                child(node, "multiLvlStrRef")
+                    .and_then(|n| child(n, "multiLvlStrCache"))
+                    .and_then(|n| child(n, "lvl"))
+            })
     };
     let Some(data) = data else {
         return Ok(child(node, "v")
