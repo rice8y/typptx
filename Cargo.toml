@@ -35,6 +35,7 @@ unicode-segmentation = "=1.13.3"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 metafile = "=1.0.1"
 eotrs = "=0.1.0"
+typstyle-core = "=0.15.1"
 
 [build-dependencies]
 cc = "1"

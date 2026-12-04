@@ -74,6 +74,7 @@ pub(super) fn read_slide(
         source: path.into(),
         targets: BTreeMap::new(),
         record_targets: true,
+        template_slots: 0,
         inherited_animation_parts: if boolean(root, "showMasterPhAnim", true) {
             layout_path
                 .iter()
@@ -196,6 +197,7 @@ pub(super) fn read_slide(
         &mut slide.elements,
     )?;
     slide.page_style = Some(PageStyle {
+        template_positioned: decoration_count > 0 && ctx.template_slots >= 2,
         source_slide: page,
         decorations: (0..decoration_count).collect(),
     });

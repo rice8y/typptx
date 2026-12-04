@@ -67,6 +67,7 @@ pub(super) fn chart_preview(source: &ChartSource, bounds: Rect) -> Result<Vec<El
         source: source.root.clone(),
         targets: BTreeMap::new(),
         record_targets: false,
+        template_slots: 0,
         inherited_animation_parts: BTreeSet::new(),
         diagnostics: &mut diagnostics,
     };
@@ -230,6 +231,7 @@ pub(super) struct Context<'a> {
     source: String,
     targets: BTreeMap<String, Vec<usize>>,
     record_targets: bool,
+    template_slots: usize,
     inherited_animation_parts: BTreeSet<String>,
     diagnostics: &'a mut Vec<Diagnostic>,
 }

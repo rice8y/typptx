@@ -118,9 +118,9 @@ impl Theme {
     pub(super) fn source(&self) -> String {
         format!(
             "// Shared typography. Change these values to restyle reflowed content.\n#let pptx-font = {}\n#let pptx-title-font = {}\n#let pptx-table-font = {}\n#let pptx-body-size = {}pt\n#let pptx-title-size = {}pt\n#let pptx-table-size = pptx-body-size * {}\n#let pptx-ink = {}\n#let pptx-colors = ({})\n\n{}\n",
-            quote(&self.font),
-            quote(&self.title_font),
-            quote(&self.table_font),
+            quote(super::font::Face::new(&self.font, false).family),
+            quote(super::font::Face::new(&self.title_font, false).family),
+            quote(super::font::Face::new(&self.table_font, false).family),
             number(self.body_size),
             number(self.title_size),
             number(self.table_scale),

@@ -9,11 +9,11 @@
 #let pptx-cell-inset = auto
 #let pptx-check-overflow = true
 
-#let pptx-prose(role: "body", fill: pptx-ink, weight: "regular", lang: "en", body) = {
+#let pptx-prose(role: "body", fill: pptx-ink, weight: "regular", stretch: 100%, lang: "en", body) = {
   set text(
     font: if role == "title" { pptx-title-font } else if role == "table" { pptx-table-font } else { pptx-font },
     size: if role == "title" { pptx-title-size } else if role == "table" { pptx-table-size } else { pptx-body-size },
-    fill: fill, weight: weight, lang: lang, top-edge: "cap-height", bottom-edge: "baseline",
+    fill: fill, weight: weight, stretch: stretch, lang: lang, top-edge: "cap-height", bottom-edge: "baseline",
   )
   set par(leading: pptx-leading, spacing: pptx-par-spacing, linebreaks: "optimized")
   set list(indent: 0em, body-indent: 0.55em, spacing: pptx-par-spacing)

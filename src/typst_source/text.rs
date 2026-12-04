@@ -1,3 +1,4 @@
+use super::font::Face;
 use super::{Writer, brush, color, link, math, number, quote, stroke};
 use crate::ir::{Bullet, Paragraph, Run, TextBlock};
 use anyhow::{Result, bail};
@@ -114,8 +115,8 @@ impl Writer {
                 color: c,
                 size,
             } => format!(
-                "text(font: {}, size: {}pt, fill: {}, {})",
-                quote(font),
+                "text({}, size: {}pt, fill: {}, {})",
+                Face::new(font, false).arguments(),
                 number(*size),
                 color(*c),
                 quote(character)
@@ -202,13 +203,14 @@ impl Writer {
             .first()
             .map_or("Arial", |r| r.style.font.as_str());
         let marker_color = first.runs.first().map_or([0, 0, 0, 255], |r| r.style.color);
+        let face = Face::new(font, false);
         let output = format!(
-            "#context {{\n  set text(font: {}, size: {}pt, fill: {})\n  set par(leading: {}pt - measure(text(font: {}, size: {}pt, \"Mg\")).height)\n  {function}(tight: true, spacing: auto, indent: {}pt, body-indent: {}pt - measure({marker}).width, {marker_args}\n    {}\n  )\n}}\n",
-            quote(font),
+            "#context {{\n  set text(font: {}, size: {}pt, fill: {})\n  set par(leading: {}pt - measure(text({}, size: {}pt, \"Mg\")).height)\n  {function}(tight: true, spacing: auto, indent: {}pt, body-indent: {}pt - measure({marker}).width, {marker_args}\n    {}\n  )\n}}\n",
+            quote(face.family),
             number(size),
             color(marker_color),
             number(first.line_spacing * scale),
-            quote(font),
+            face.arguments(),
             number(size),
             number(indent),
             number(body_offset),
@@ -256,17 +258,12 @@ fn paragraph(p: &Paragraph, scale: f64, in_list: bool, wrap: bool) -> String {
         .iter()
         .max_by(|a, b| a.style.size.total_cmp(&b.style.size));
     let font = metric_run.map_or("Arial", |r| r.style.font.as_str());
-    let weight = if metric_run.is_some_and(|r| r.style.bold) {
-        "bold"
-    } else {
-        "regular"
-    };
+    let face = Face::new(font, metric_run.is_some_and(|r| r.style.bold));
     let leading = format!(
-        "{}pt - measure(text(font: {}, size: {}pt, weight: {}, \"Mg\")).height",
+        "{}pt - measure(text({}, size: {}pt, \"Mg\")).height",
         number(p.line_spacing * scale),
-        quote(font),
+        face.arguments(),
         number(size),
-        quote(weight)
     );
     let alignment = match p.alignment.as_str() {
         "ctr" => "center",
@@ -317,16 +314,13 @@ fn run(run: &Run, scale: f64) -> String {
 fn scaled_run(run: &Run, scale: f64, runtime_scale: &str) -> String {
     let s = &run.style;
     let mut args = vec![
-        format!("font: {}", quote(&s.font)),
+        Face::new(&s.font, s.bold).arguments(),
         format!("size: {}pt{runtime_scale}", number(s.size * scale)),
         format!(
             "fill: {}",
             s.fill.as_ref().map_or_else(|| color(s.color), brush)
         ),
     ];
-    if s.bold {
-        args.push("weight: \"bold\"".into());
-    }
     if s.italic {
         args.push("style: \"italic\"".into());
     }
