@@ -46,6 +46,9 @@ struct Args {
     /// PPTX input: reflow editable content (default), or retain fixed coordinates.
     #[arg(long, value_enum)]
     typst_layout: Option<typst_source::LayoutMode>,
+    /// For PPTX input, also compile the generated Typst source to a PDF alongside it.
+    #[arg(long)]
+    compile: bool,
     /// Limit raster image resolution (no upscaling) and set PNG preview/fallback DPI.
     #[arg(long, value_name = "DPI", value_parser = clap::value_parser!(u32).range(1..))]
     image_dpi: Option<u32>,
@@ -89,6 +92,7 @@ fn main() -> Result<()> {
         args.typst_layout.is_none(),
         "--typst-layout is only available for PPTX input"
     );
+    ensure!(!args.compile, "--compile is only available for PPTX input");
     let output = args
         .output
         .unwrap_or_else(|| args.input.with_extension("pptx"));
@@ -188,21 +192,33 @@ fn main() -> Result<()> {
 
 fn import_pptx(args: Args) -> Result<()> {
     ensure!(
-        args.root.is_none()
-            && args.font_path.is_empty()
-            && args.inputs.is_empty()
-            && !args.allow_image_fallback
+        args.compile
+            || (args.root.is_none() && args.font_path.is_empty() && args.inputs.is_empty()),
+        "--root, --font-path, and --input require --compile for PPTX input"
+    );
+    ensure!(
+        !args.allow_image_fallback
             && args.image_dpi.is_none()
             && args.reference_dir.is_none()
             && args.math_format == lower::MathFormat::Office
             && args.animations == lower::AnimationFormat::Native,
-        "--root, --font-path, --input, --allow-image-fallback, --image-dpi, --reference-dir, --math-format svg, and --animations slides apply only to Typst input"
+        "--allow-image-fallback, --image-dpi, --reference-dir, --math-format svg, and --animations slides apply only to Typst input"
     );
     let output = args
         .output
         .clone()
         .unwrap_or_else(|| args.input.with_extension("typ"));
+    let pdf_output = args.compile.then(|| output.with_extension("pdf"));
     let mut destinations = vec![output.clone()];
+    if let Some(pdf) = &pdf_output {
+        ensure!(
+            !output
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")),
+            "-o names the Typst source; --compile creates the corresponding .pdf"
+        );
+        destinations.push(pdf.clone());
+    }
     destinations.extend(args.report.iter().chain(args.dump_ir.iter()).cloned());
     validate_destinations(&args.input, &destinations)?;
     let bytes = std::fs::read(&args.input)
@@ -254,6 +270,20 @@ fn import_pptx(args: Args) -> Result<()> {
         presentation.slides.len(),
         bundle.assets.len()
     );
+    if let Some(pdf) = pdf_output {
+        let mut font_paths = args.font_path;
+        if !presentation.fonts.is_empty() {
+            font_paths.push(parent.join("assets/fonts"));
+        }
+        let (bytes, warnings) =
+            CompilerWorld::compile_pdf(&output, args.root.as_deref(), &font_paths, &args.inputs)
+                .with_context(|| format!("cannot compile {} to PDF", output.display()))?;
+        for warning in warnings {
+            eprintln!("Typst warning: {warning}");
+        }
+        save(&pdf, &bytes)?;
+        eprintln!("Wrote {}", pdf.display());
+    }
     Ok(())
 }
 

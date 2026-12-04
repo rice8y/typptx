@@ -328,6 +328,7 @@ fn cli_detects_pptx_and_preserves_existing_outputs_on_unsupported_objects() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(dir.path().join("input.typ").exists());
+    assert!(!dir.path().join("input.pdf").exists());
     for file in [
         "theme/theme.typ",
         "theme/typography.typ",
@@ -374,6 +375,51 @@ fn cli_detects_pptx_and_preserves_existing_outputs_on_unsupported_objects() {
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn cli_compile_writes_pdf_beside_the_chosen_source_and_checks_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.pptx");
+    fs::write(&input, fixture(&shape("Editable text"), vec![])).unwrap();
+    let source = dir.path().join("new folder/imported.typ");
+    let pdf = source.with_extension("pdf");
+    let run = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_typptx"));
+        command.arg(&input).arg("--compile").arg("-o").arg(&source);
+        command
+    };
+    let collision = run().arg("--report").arg(&pdf).output().unwrap();
+    assert!(!collision.status.success());
+    assert!(String::from_utf8_lossy(&collision.stderr).contains("distinct"));
+    assert!(!source.exists() && !pdf.exists());
+
+    for package in ["plain", "touying"] {
+        let result = run().args(["--typst-format", package]).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            fs::read_to_string(&source)
+                .unwrap()
+                .contains("Editable text")
+        );
+        assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+        fs::remove_file(&pdf).unwrap();
+    }
+
+    let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&source)
+        .arg("--compile")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("--compile is only available for PPTX input")
     );
 }
 

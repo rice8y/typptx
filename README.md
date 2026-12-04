@@ -34,6 +34,8 @@ cargo install --path . --locked
 typptx slides.typ -o slides.pptx
 # Reverse conversion (Touying by default)
 typptx slides.pptx -o imported.typ
+# Generate imported.typ and imported.pdf together
+typptx slides.pptx -o imported.typ --compile
 ```
 
 | Option | Description |
@@ -49,6 +51,7 @@ typptx slides.pptx -o imported.typ
 | `--allow-image-fallback` | Export only unsupported content as images and report each fallback |
 | `--typst-format touying\|plain` | PPTX input: Touying custom theme (default) or package-free Typst |
 | `--typst-layout reflow\|fixed` | PPTX input: reconstruct flow layout (default) or retain source coordinates |
+| `--compile` | PPTX input: also compile the generated Typst source to a PDF with the same basename |
 | `--skip-unsupported` | PPTX input: explicitly permit omissions reported in diagnostics |
 
 See `typptx --help` for all options.
@@ -70,7 +73,9 @@ Edit `theme/typography.typ` to change fonts, sizes, and spacing.
 
 Text reflows by default; diagrams and ambiguous layouts retain their coordinates. Use `--typst-layout fixed` to preserve source positions throughout.
 
-The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
+The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme.
+
+`--compile` uses the built-in Typst compiler and loads fonts extracted from the presentation. Use `--font-path PATH` to include additional fonts. If compilation fails, the generated source is available to edit. When compiling separately with the Typst CLI, pass `--font-path assets/fonts` to load extracted fonts.
 
 ### Themes and slide masters
 

@@ -176,6 +176,37 @@ fn overflow_is_reported_without_shrinking_or_silently_adding_slides() {
 }
 
 #[test]
+fn cli_compile_failure_keeps_editable_source_and_existing_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("deck.pptx");
+    let body = para(&"Too much editable text. ".repeat(500));
+    fs::write(
+        &input,
+        fixture(&prose(1, "body", [40., 30., 640., 400.], &body), vec![]),
+    )
+    .unwrap();
+    let pdf = input.with_extension("pdf");
+    fs::write(&pdf, b"existing PDF").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_typptx"))
+        .arg(&input)
+        .args(["--compile", "--typst-format", "plain"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("Slide 1 exceeds its content area"),
+        "{stderr}"
+    );
+    assert!(
+        fs::read_to_string(input.with_extension("typ"))
+            .unwrap()
+            .contains("Too much editable text.")
+    );
+    assert_eq!(fs::read(pdf).unwrap(), b"existing PDF");
+}
+
+#[test]
 fn overlap_and_animated_content_keep_the_fixed_canvas() {
     let mut p = import(
         &[
