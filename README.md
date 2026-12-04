@@ -1,6 +1,6 @@
 # <img src="assets/logo.svg" alt="Typptx" width="100%">
 
-Typptx is a command-line tool that converts between Typst and PowerPoint while keeping content editable.
+Typptx is a command-line tool that converts between Typst documents (`.typ`) and PowerPoint presentations (`.pptx`) while keeping content editable.
 
 ## Installation
 
@@ -56,7 +56,7 @@ typptx slides.pptx -o imported.typ --compile
 
 See `typptx --help` for all options.
 
-### PowerPoint to Typst
+### PPTX to Typst
 
 Importing `slides.pptx` creates:
 
@@ -79,7 +79,7 @@ The default output uses **Touying 0.8.0**. Use `--typst-format plain` for packag
 
 ### Themes and slide masters
 
-Repeated backgrounds and decorations become shared PowerPoint slide masters, editable under **View → Slide Master**.
+Repeated backgrounds and decorations become shared slide masters. In PowerPoint, choose **View → Slide Master** to edit them.
 
 ## Limitations
 

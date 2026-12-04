@@ -7,10 +7,7 @@ use std::{
 use typptx::{compiler::world::CompilerWorld, lower, pptx, typst_source};
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Convert between Typst and structurally editable PowerPoint"
-)]
+#[command(version, about)]
 struct Args {
     /// Typst source or PPTX file. The extension selects the conversion direction.
     input: PathBuf,

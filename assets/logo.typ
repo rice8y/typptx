@@ -305,7 +305,7 @@
           weight: "bold",
           fill: muted,
         )[
-          Typst ↔ PowerPoint
+          Typst ↔ PPTX
         ]
       ]
     ],
