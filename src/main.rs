@@ -275,6 +275,13 @@ fn import_pptx(args: Args) -> Result<()> {
         if !presentation.fonts.is_empty() {
             font_paths.push(parent.join("assets/fonts"));
         }
+        if let Some(cache) = office_font_cache() {
+            for path in cloud_font_dirs(&cache) {
+                if !font_paths.contains(&path) {
+                    font_paths.push(path);
+                }
+            }
+        }
         let (bytes, warnings) =
             CompilerWorld::compile_pdf(&output, args.root.as_deref(), &font_paths, &args.inputs)
                 .with_context(|| format!("cannot compile {} to PDF", output.display()))?;
@@ -285,6 +292,40 @@ fn import_pptx(args: Args) -> Result<()> {
         eprintln!("Wrote {}", pdf.display());
     }
     Ok(())
+}
+
+fn office_font_cache() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        Some(std::env::home_dir()?.join("Library/Group Containers/UBF8T346G9.Office/FontCache"))
+    } else if cfg!(windows) {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        local
+            .is_absolute()
+            .then(|| local.join("Microsoft/FontCache"))
+    } else {
+        None
+    }
+}
+
+fn cloud_font_dirs(cache: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = cache.read_dir() else {
+        return Vec::new();
+    };
+    let mut versions = Vec::new();
+    for entry in entries.flatten() {
+        if let Some(version) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            let fonts = entry.path().join("CloudFonts");
+            if fonts.is_dir() {
+                versions.push((version, fonts));
+            }
+        }
+    }
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    versions.into_iter().map(|(_, path)| path).collect()
 }
 
 fn save_import_reports(args: &Args, presentation: &typptx::ir::Presentation) -> Result<()> {
@@ -346,4 +387,29 @@ fn resolved_path(path: &Path) -> Result<PathBuf> {
     let parent = absolute.parent().context("output needs a filename")?;
     let name = absolute.file_name().context("output needs a filename")?;
     Ok(resolved_path(parent)?.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_only_cloud_font_directories_in_descending_version_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("FontCache");
+        assert!(cloud_font_dirs(&cache).is_empty());
+
+        for path in [
+            "4/CloudFonts",
+            "10/CloudFonts",
+            "11/PreviewFont",
+            "other/CloudFonts",
+        ] {
+            std::fs::create_dir_all(cache.join(path)).unwrap();
+        }
+        assert_eq!(
+            cloud_font_dirs(&cache),
+            [cache.join("10/CloudFonts"), cache.join("4/CloudFonts")]
+        );
+    }
 }
