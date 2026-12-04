@@ -198,6 +198,18 @@ pub(super) fn read_slide(
         &mut slide.elements,
     )?;
     slide.page_style = Some(PageStyle {
+        layout_type: layout.and_then(|n| n.attribute("type")).map(str::to_owned),
+        layout_name: layout.and_then(|layout| {
+            child(layout, "cSld")
+                .and_then(|n| n.attribute("name"))
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    layout
+                        .attribute("matchingName")
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .map(str::to_owned)
+        }),
         // A picture placeholder anchors a layout even when the master has no
         // decoration. Its frame can span the slide beside the text and footer.
         template_positioned: ctx.template_slots >= 2

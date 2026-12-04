@@ -1,3 +1,4 @@
+use super::editable::{Components, Slots};
 use super::{Asset, Writer, color, number, quote};
 use crate::ir::{Element, Presentation};
 use anyhow::{Result, ensure};
@@ -65,13 +66,13 @@ impl Writer {
         let mut theme = String::from(
             r#"// Custom Touying theme reconstructed from PowerPoint masters/layouts.
 // Edit typography.typ for text styles and layouts.typ for shared backgrounds.
-#import "@preview/touying:0.8.0": config-common, config-page, touying-slides, slide
+#import "@preview/touying:0.8.0": config-common, config-page, touying-slides, slide as touying-slide
 
 #let pptx-theme(..config, body) = {
   show: touying-slides.with(
     config-page(margin: 0pt, header: none, footer: none, numbering: none),
     config-common(
-      slide-fn: slide, new-section-slide-fn: none,
+      slide-fn: touying-slide, new-section-slide-fn: none,
       breakable: false, detect-overflow: false, enable-pdfpc: false,
       reset-page-counter-to-slide-counter: false,
       auto-offset-for-heading: false, show-strong-with-alert: false,
@@ -84,7 +85,7 @@ impl Writer {
   body
 }
 
-#let pptx-slide(layout: (:), repeat: auto, body) = slide(config: layout, repeat: repeat, body)
+#let pptx-slide(layout: (:), repeat: auto, body) = touying-slide(config: layout, repeat: repeat, body)
 
 "#,
         );
@@ -97,7 +98,7 @@ impl Writer {
         }
         theme.push_str("#import \"layouts.typ\": *\n");
         let mut layout_source = String::from("#import \"@preview/touying:0.8.0\": config-page\n\n");
-        self.in_theme = true;
+        self.in_subdirectory = true;
         for (i, layout) in layouts.iter().enumerate() {
             layout_source.push_str(&format!("// Shared master/layout variant {}\n#let layout-{} = config-page(width: {}pt, height: {}pt, fill: {}, background: [\n",
                 i+1, i+1, number(layout.width), number(layout.height), layout.background.map_or("none".into(), color)));
@@ -106,74 +107,47 @@ impl Writer {
             }
             layout_source.push_str("])\n\n");
         }
-        self.in_theme = false;
+        self.in_subdirectory = false;
         self.assets.push(Asset {
             path: "theme/layouts.typ".into(),
             bytes: layout_source.into_bytes(),
         });
+        let mut components = Components::new(presentation);
         for (index, slide) in presentation.slides.iter().enumerate() {
+            let mut page = String::new();
+            let mut slots = Slots::new(index + 1, slide);
+            self.in_subdirectory = true;
             let animated = slide.animation.as_ref().filter(|a| a.steps.len() > 1);
             let repeat = animated.map_or(1, |a| a.steps.len());
             // Visibility is already selected with self.subslide below. Defer
             // the fixed layout so Touying need not recursively parse all the
             // containers in deeply nested PowerPoint groups for overlay marks.
-            source.push_str(&format!(
-                "// Slide {}\n#pptx-slide(layout: layout-{}, repeat: {repeat}, self => context [\n",
-                index + 1,
+            page.push_str(&format!(
+                "#pptx-slide(layout: layout-{}, repeat: {repeat}, self => context [\n",
                 assignments[index]
             ));
-            source.push_str(&format!(
+            page.push_str(&format!(
                 "  #block(width: {}pt, height: {}pt, breakable: false)[\n",
                 number(slide.width),
                 number(slide.height)
             ));
             if index == 0 {
-                source.push_str(&super::math_settings_source(presentation));
+                page.push_str(&super::math_settings_source(presentation));
             }
-            source.push_str(&format!(
-                "    #if self.subslide == 1 [#metadata(none)<slide-{}>]\n",
-                index + 1
-            ));
+            page.push_str(
+                "    #if self.subslide == 1 and anchor != none [#metadata(none)#anchor]\n",
+            );
             if let Some(notes) = &slide.notes {
-                source.push_str(&format!("    #if self.subslide == 1 [#metadata((typptx: \"speaker-note\", text: {}))]\n", quote(notes)));
+                let notes = slots.bind("notes", quote(notes));
+                page.push_str(&format!("    #if self.subslide == 1 [#metadata((typptx: \"speaker-note\", text: {notes}))]\n"));
             }
-            let decorations = slide
-                .page_style
-                .as_ref()
-                .map(|s| s.decorations.as_slice())
-                .unwrap_or(&[]);
-            if let Some(flow) = self.reflow_slide(slide, index)? {
-                source.push_str(&flow);
+            if let Some(flow) = self.reflow_slide(slide, &mut slots)? {
+                page.push_str(&flow);
             } else {
-                source.push_str(&self.reflow_reason(slide));
-                for (i, element) in slide.elements.iter().enumerate() {
-                    if decorations.contains(&i) {
-                        continue;
-                    }
-                    let content = self.element(element, [0., 0.])?;
-                    if let Some(animation) = animated {
-                        let states: Vec<_> = animation
-                            .steps
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, s)| s.visible.contains(&i))
-                            .map(|(i, _)| i + 1)
-                            .collect();
-                        if states.len() == repeat {
-                            source.push_str(&content);
-                        } else {
-                            let states = states.iter().map(|n| format!("{n},")).collect::<String>();
-                            source.push_str(&format!(
-                                "    #if ({states}).contains(self.subslide) [\n{content}    ]\n"
-                            ));
-                        }
-                    } else {
-                        source.push_str(&content);
-                    }
-                }
+                page.push_str(&self.fixed_objects(slide, &mut slots, None, animated)?);
             }
             for link in &slide.links {
-                source.push_str(&self.element(
+                page.push_str(&self.element(
                     &Element::Linked {
                         target: link.target.clone(),
                         element: Box::new(Element::Shape(link.region.clone())),
@@ -181,8 +155,16 @@ impl Writer {
                     [0., 0.],
                 )?);
             }
-            source.push_str("  ]\n])\n\n");
+            // Advance after the last frame. The page background is laid out
+            // before the body and must see the same number as the footer.
+            page.push_str(&format!(
+                "    #if self.subslide == {repeat} {{ counter(\"typptx-slide\").step() }}\n"
+            ));
+            page.push_str("  ]\n])\n");
+            source.push_str(&components.call(slide, slots, page, true));
         }
+        self.in_subdirectory = false;
+        theme.push_str(&components.source());
         self.assets.push(Asset {
             path: theme_path.into(),
             bytes: theme.into_bytes(),

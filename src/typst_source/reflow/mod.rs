@@ -1,11 +1,12 @@
 //! Reconstruct editable flow layout without reproducing PowerPoint's line layout.
 
+use super::editable::Slots;
 use super::{Writer, brush, color, link, number, quote};
 use crate::ir::{Element, Paragraph, Presentation, Slide, TextStyle};
 use anyhow::Result;
 use layout::Node;
 
-mod layout;
+pub(super) mod layout;
 mod text;
 
 pub(super) struct Theme {
@@ -136,7 +137,11 @@ impl Theme {
 
 impl Writer {
     /// None means the old canvas is the honest representation of this slide.
-    pub(super) fn reflow_slide(&mut self, slide: &Slide, index: usize) -> Result<Option<String>> {
+    pub(super) fn reflow_slide(
+        &mut self,
+        slide: &Slide,
+        slots: &mut Slots,
+    ) -> Result<Option<String>> {
         if self.reflow.is_none() {
             return Ok(None);
         }
@@ -144,20 +149,19 @@ impl Writer {
             Ok(plan) => plan,
             Err(_) => return Ok(None),
         };
-        let body = self.flow_node(slide, &plan.node)?;
+        let body = self.flow_node(slide, &plan.node, slots)?;
         let b = plan.frame;
         let mut out = format!(
-            "// Reflow: paragraphs and table rows grow naturally; figures retain internal coordinates.\n#pptx-flow(width: {}pt, height: {}pt, inset: (top: {}pt, right: {}pt, bottom: {}pt, left: {}pt), slide: {})[\n{body}\n]\n",
+            "// Reflow: paragraphs and table rows grow naturally; figures retain internal coordinates.\n#pptx-flow(width: {}pt, height: {}pt, inset: (top: {}pt, right: {}pt, bottom: {}pt, left: {}pt))[\n{body}\n]\n",
             number(slide.width),
             number(slide.height),
             number(b.y),
             number((slide.width - b.right()).max(0.)),
             number((slide.height - b.bottom()).max(0.)),
             number(b.x),
-            index + 1,
         );
         for i in plan.fixed {
-            out.push_str(&self.element(&slide.elements[i], [0., 0.])?);
+            out.push_str(&self.editable_element(&slide.elements[i], [0., 0.], slots)?);
         }
         Ok(Some(out))
     }
@@ -171,14 +175,19 @@ impl Writer {
         })
     }
 
-    fn flow_node(&mut self, slide: &Slide, node: &Node) -> Result<String> {
+    fn flow_node(&mut self, slide: &Slide, node: &Node, slots: &mut Slots) -> Result<String> {
         Ok(match node {
-            Node::Title(i) => self.flow_element(&slide.elements[*i], "title")?,
-            Node::Text(i) | Node::Table(i) => self.flow_element(&slide.elements[*i], "body")?,
+            Node::Title(i) => self.flow_element(&slide.elements[*i], "title", slots)?,
+            Node::Text(i) | Node::Table(i) => {
+                self.flow_element(&slide.elements[*i], "body", slots)?
+            }
             Node::Stack(nodes) => {
                 let bodies = nodes
                     .iter()
-                    .map(|n| self.flow_node(slide, n).map(|s| format!("[\n{s}\n]")))
+                    .map(|n| {
+                        self.flow_node(slide, n, slots)
+                            .map(|s| format!("[\n{s}\n]"))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 format!("#pptx-stack(\n{}\n)", bodies.join(",\n"))
             }
@@ -190,7 +199,10 @@ impl Writer {
                     .collect::<String>();
                 let bodies = nodes
                     .iter()
-                    .map(|(_, n)| self.flow_node(slide, n).map(|s| format!("[\n{s}\n]")))
+                    .map(|(_, n)| {
+                        self.flow_node(slide, n, slots)
+                            .map(|s| format!("[\n{s}\n]"))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 format!(
                     "#pptx-columns(widths: ({widths}),\n{}\n)",
@@ -199,10 +211,16 @@ impl Writer {
             }
             Node::Canvas(ids, reason) => {
                 let b = layout::bounds(slide, ids);
-                let mut body = String::new();
-                for &i in ids {
-                    body.push_str(&self.element(&slide.elements[i], [b.x, b.y])?);
-                }
+                let origin = [b.x, b.y];
+                let body = if let [i] = ids.as_slice() {
+                    self.editable_element(&slide.elements[*i], origin, slots)?
+                } else {
+                    self.figure(slots, |w| {
+                        ids.iter()
+                            .map(|&i| w.element(&slide.elements[i], origin))
+                            .collect()
+                    })?
+                };
                 format!(
                     "// Fixed figure: {reason}.\n#pptx-canvas(width: {}pt, height: {}pt)[\n{body}]",
                     number(b.width.max(0.01)),
@@ -212,17 +230,26 @@ impl Writer {
         })
     }
 
-    fn flow_element(&mut self, e: &Element, role: &str) -> Result<String> {
+    fn flow_element(&mut self, e: &Element, role: &str, slots: &mut Slots) -> Result<String> {
         Ok(match e {
             Element::Linked { target, element } => {
                 format!(
                     "#link({})[{}]",
                     link(target),
-                    self.flow_element(element, role)?
+                    self.flow_element(element, role, slots)?
                 )
             }
-            Element::Text(t) => self.flow_paragraphs(&t.paragraphs, role)?,
-            Element::Table(t) => self.flow_table(t)?,
+            Element::Text(t) => {
+                let slot_name = if t.placeholder.as_deref() == Some("subTitle") {
+                    "subtitle"
+                } else {
+                    role
+                };
+                slots.text(t, |fields| {
+                    self.flow_slot(&t.paragraphs, role, slot_name, fields)
+                })?
+            }
+            Element::Table(t) => self.editable_table(t, true, slots)?,
             _ => unreachable!("layout only selects prose and tables"),
         })
     }

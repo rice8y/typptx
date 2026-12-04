@@ -77,6 +77,9 @@ pub struct TextStyle {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Run {
     pub text: String,
+    /// Starting number of the presentation when this run is a slide-number field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_slide_number: Option<i64>,
     pub style: TextStyle,
     pub hyperlink: Option<LinkTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -475,6 +478,12 @@ pub struct Slide {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageStyle {
+    /// Display name of the originating PowerPoint layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_name: Option<String>,
+    /// DrawingML layout type, independent of the localized layout name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_type: Option<String>,
     /// Multiple placeholders are positioned relative to template artwork or a picture slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub template_positioned: bool,

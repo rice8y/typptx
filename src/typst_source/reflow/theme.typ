@@ -43,7 +43,7 @@
   ]
 })
 
-#let pptx-flow(width: 1pt, height: 1pt, inset: 0pt, slide: 1, body) = {
+#let pptx-flow(width: 1pt, height: 1pt, inset: 0pt, body) = {
   set text(font: pptx-font, size: pptx-body-size, fill: pptx-ink)
   set par(leading: pptx-leading, spacing: pptx-par-spacing)
   set block(above: 0pt, below: 0pt)
@@ -51,9 +51,10 @@
     #layout(size => {
       let content = block(width: size.width, breakable: false, body)
       let measured = measure(content)
-      if pptx-check-overflow {
+      // Wait for the first layout pass so the error identifies the edited slide.
+      if pptx-check-overflow and counter("typptx-slide").final().first() > 0 {
         assert(measured.height <= size.height + 0.5pt,
-          message: "Slide " + str(slide) + " exceeds its content area after reflow. Split the content or adjust the shared theme; text is not automatically shrunk.")
+          message: "Slide " + str(counter("typptx-slide").get().first() + 1) + " exceeds its content area after reflow. Split the content or adjust the shared theme; text is not automatically shrunk.")
       }
       content
     })

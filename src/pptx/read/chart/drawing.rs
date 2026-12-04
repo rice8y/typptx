@@ -195,6 +195,7 @@ pub(super) fn label(
         text: value.into(),
         style: style.clone(),
         hyperlink: None,
+        first_slide_number: None,
         math: None,
         math_inline: false,
         math_justification: None,

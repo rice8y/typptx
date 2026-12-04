@@ -7,38 +7,70 @@ use crate::{
 use anyhow::Result;
 
 impl Writer {
-    pub(crate) fn flow_paragraphs(
+    pub(super) fn flow_slot(
         &mut self,
         paragraphs: &[Paragraph],
         role: &str,
+        slot_name: &str,
+        slots: &mut super::Slots,
     ) -> Result<String> {
         let Some(base) = base_style(paragraphs).cloned() else {
             return Ok(String::new());
         };
-        self.flow_paragraphs_with_base(paragraphs, role, &base)
+        let first = &paragraphs[0];
+        let style = paragraph_style(first, "#item".into());
+        let common_style = style != "#item"
+            && paragraphs.iter().all(|p| {
+                p.bullet.is_none() && p.alignment == first.alignment && p.rtl == first.rtl
+            });
+        let body = if common_style {
+            paragraphs
+                .iter()
+                .map(|p| self.flow_runs(p, &base))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        } else {
+            self.in_main(|w| w.flow_sequence(paragraphs, &base))?
+        };
+        let body = body.trim_end();
+        let value = if body.contains('\n') {
+            format!("[\n{body}\n]")
+        } else {
+            format!("[{body}]")
+        };
+        let arg = slots.bind(slot_name, value);
+        let template = if common_style {
+            format!("#pptx-paragraphs({arg}).map(item => [{style}]).join(parbreak())")
+        } else {
+            format!("#{arg}")
+        };
+        Ok(self.prose_style(role, &base, &template))
     }
 
-    pub(crate) fn flow_paragraphs_with_base(
-        &mut self,
-        paragraphs: &[Paragraph],
+    pub(in crate::typst_source) fn prose_style(
+        &self,
         role: &str,
         base: &TextStyle,
-    ) -> Result<String> {
+        body: &str,
+    ) -> String {
         let paint = self.reflow.as_ref().unwrap().paint(base);
-        let body = self.flow_sequence(paragraphs, base)?;
         let face = Face::new(&base.font, base.bold);
         let stretch = face
             .stretch
             .map_or(String::new(), |value| format!(", stretch: {value}"));
-        Ok(format!(
+        format!(
             "#pptx-prose(role: {}, fill: {paint}, weight: {}{stretch}, lang: {})[\n{body}\n]",
             quote(role),
             quote(face.weight),
             quote(language(&base.language)),
-        ))
+        )
     }
 
-    fn flow_sequence(&mut self, paragraphs: &[Paragraph], base: &TextStyle) -> Result<String> {
+    pub(in crate::typst_source) fn flow_sequence(
+        &mut self,
+        paragraphs: &[Paragraph],
+        base: &TextStyle,
+    ) -> Result<String> {
         let mut out = String::new();
         let mut i = 0;
         while i < paragraphs.len() {
@@ -83,16 +115,14 @@ impl Writer {
                 body.push_str(&nested);
                 i = next;
             }
-            if let Some(Bullet::Number { start, .. }) = &p.bullet {
-                if previous_start.is_some() && previous_start != *start {
-                    items.push(format!("enum.item({}, [{body}])", start.unwrap_or(1)));
-                } else {
-                    items.push(format!("[{body}]"));
-                }
+            let restart = if let Some(Bullet::Number { start, .. }) = &p.bullet {
+                let changed = previous_start.is_some() && previous_start != *start;
                 previous_start = *start;
+                changed.then_some(start.unwrap_or(1))
             } else {
-                items.push(format!("[{body}]"));
-            }
+                None
+            };
+            items.push((restart, body));
         }
         let (name, args) = match bullet {
             Bullet::Number { scheme, start } => (
@@ -142,6 +172,40 @@ impl Writer {
                 )
             }
         };
+        let marker = match bullet {
+            Bullet::Number { scheme, start }
+                if scheme == "arabicPeriod" && start.unwrap_or(1) == 1 =>
+            {
+                Some("+")
+            }
+            Bullet::Character { character, .. } if character == "•" => Some("-"),
+            _ => None,
+        };
+        if let Some(marker) = marker
+            && items
+                .iter()
+                .all(|(restart, body)| restart.is_none() && !body.is_empty())
+        {
+            let lines = items
+                .iter()
+                .map(|(_, body)| format!("{marker} {}", body.replace('\n', "\n  ")))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            // Keep the original bullet glyph/font at every nesting level.
+            let markup = if marker == "-" {
+                format!("#[\n#set list({args})\n{lines}\n]")
+            } else {
+                lines
+            };
+            return Ok((i, markup));
+        }
+        let items = items
+            .into_iter()
+            .map(|(restart, body)| match restart {
+                Some(start) => format!("enum.item({start}, [{body}])"),
+                None => format!("[{body}]"),
+            })
+            .collect::<Vec<_>>();
         Ok((
             i,
             format!("#{name}(tight: false, {args}\n  {}\n)", items.join(",\n  ")),
@@ -149,11 +213,17 @@ impl Writer {
     }
 
     fn flow_paragraph(&self, p: &Paragraph, base: &TextStyle) -> String {
+        paragraph_style(p, self.flow_runs(p, base))
+    }
+
+    fn flow_runs(&self, p: &Paragraph, base: &TextStyle) -> String {
         // Office and previous converters may split a single word into glyph
         // runs for kerning. Rejoin equal semantic styles before emitting source.
         let mut runs: Vec<Run> = Vec::new();
         for run in &p.runs {
             if let Some(previous) = runs.last_mut()
+                && previous.first_slide_number.is_none()
+                && run.first_slide_number.is_none()
                 && previous.math.is_none()
                 && run.math.is_none()
                 && previous.hyperlink == run.hyperlink
@@ -164,36 +234,24 @@ impl Writer {
                 runs.push(run.clone());
             }
         }
-        let body = runs
-            .iter()
-            .map(|r| self.flow_run(r, base))
-            .collect::<String>();
-        if body.is_empty() {
-            return body;
-        }
-        let rtl = if p.rtl { "#set text(dir: rtl)\n" } else { "" };
-        let align = match p.alignment.as_str() {
-            "ctr" => Some("center"),
-            "r" => Some("right"),
-            _ => None,
-        };
-        let justify = if matches!(p.alignment.as_str(), "just" | "justLow" | "dist") {
-            "justify: true, "
-        } else {
-            ""
-        };
-        let mut out = if !rtl.is_empty() || !justify.is_empty() {
-            format!("#par({justify})[{rtl}{body}]")
-        } else {
-            body
-        };
-        if let Some(align) = align {
-            out = format!("#align({align})[{out}]");
-        }
-        out
+        runs.iter()
+            .enumerate()
+            .map(|(i, run)| {
+                // Delimiters in the middle of a word are literal in Typst.
+                let touches_word = i
+                    .checked_sub(1)
+                    .and_then(|j| runs[j].text.chars().last())
+                    .is_some_and(char::is_alphanumeric)
+                    || runs
+                        .get(i + 1)
+                        .and_then(|r| r.text.chars().next())
+                        .is_some_and(char::is_alphanumeric);
+                self.flow_run(run, base, touches_word)
+            })
+            .collect::<String>()
     }
 
-    fn flow_run(&self, run: &Run, base: &TextStyle) -> String {
+    fn flow_run(&self, run: &Run, base: &TextStyle, touches_word: bool) -> String {
         let s = &run.style;
         let mut args = Vec::new();
         let face = Face::new(&s.font, s.bold);
@@ -231,8 +289,49 @@ impl Writer {
         }
         // Tracking, saved glyph advances, AutoFit and source line heights are
         // intentionally absent. Typst shapes and wraps the complete paragraph.
-        text::decorated_run(run, args)
+        let mut body = text::run_content(run, true);
+        if args == ["weight: \"bold\""]
+            && base_face.weight == "regular"
+            && run.math.is_none()
+            && !body.is_empty()
+            && body.chars().next().is_some_and(char::is_alphanumeric)
+            && body.chars().last().is_some_and(char::is_alphanumeric)
+        {
+            args.clear();
+            body = if touches_word {
+                format!("#[*{body}*]")
+            } else {
+                format!("*{body}*")
+            };
+        }
+        text::decorate(run, args, body)
     }
+}
+
+fn paragraph_style(p: &Paragraph, body: String) -> String {
+    if body.is_empty() {
+        return body;
+    }
+    let rtl = if p.rtl { "#set text(dir: rtl)\n" } else { "" };
+    let align = match p.alignment.as_str() {
+        "ctr" => Some("center"),
+        "r" => Some("right"),
+        _ => None,
+    };
+    let justify = if matches!(p.alignment.as_str(), "just" | "justLow" | "dist") {
+        "justify: true, "
+    } else {
+        ""
+    };
+    let mut out = if !rtl.is_empty() || !justify.is_empty() {
+        format!("#par({justify})[{rtl}{body}]")
+    } else {
+        body
+    };
+    if let Some(align) = align {
+        out = format!("#align({align})[{out}]");
+    }
+    out
 }
 
 fn language(value: &str) -> &str {

@@ -252,6 +252,7 @@ pub(super) fn convert(
             let run = Run {
                 text: content.into(),
                 hyperlink: None,
+                first_slide_number: None,
                 math: None,
                 math_inline: false,
                 math_justification: None,

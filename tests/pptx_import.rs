@@ -121,7 +121,12 @@ fn compile_import_with(
         converted.diagnostics,
         bundle.source
     );
-    (converted, bundle.source)
+    // Structural assertions cover code in the slide file, layouts, and editable figures.
+    let mut source = bundle.source;
+    for module in bundle.assets.iter().filter(|a| a.path.ends_with(".typ")) {
+        source.push_str(std::str::from_utf8(&module.bytes).unwrap());
+    }
+    (converted, source)
 }
 fn text(p: &Presentation) -> String {
     p.slides
@@ -480,7 +485,7 @@ fn placeholders_inherit_geometry_fonts_and_theme_colors_without_template_text() 
     let template=shape("Template text").replace("<p:nvPr/>","<p:nvPr><p:ph type=\"title\" idx=\"5\"/></p:nvPr>")
         .replace("<a:lstStyle/>","<a:lstStyle><a:lvl1pPr><a:defRPr sz=\"2800\"><a:solidFill><a:schemeClr val=\"accent1\"><a:tint val=\"50000\"/></a:schemeClr></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>");
     let layout = format!(
-        "<p:sldLayout xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"><p:cSld><p:spTree>{template}</p:spTree></p:cSld></p:sldLayout>"
+        "<p:sldLayout xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"><p:cSld name=\"序章 &amp; &quot;背景&quot;\"><p:spTree>{template}</p:spTree></p:cSld></p:sldLayout>"
     );
     let master = format!(
         "<p:sldMaster xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"112233\"/></a:solidFill></p:bgPr></p:bg><p:spTree>{}</p:spTree></p:cSld><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz=\"3600\" b=\"1\"><a:latin typeface=\"+mj-lt\"/></a:defRPr></a:lvl1pPr></p:titleStyle></p:txStyles></p:sldMaster>",
@@ -540,6 +545,7 @@ fn placeholders_inherit_geometry_fonts_and_theme_colors_without_template_text() 
     assert!(title.paragraphs[0].runs[0].style.bold);
     let (back, source) = compile_import(&p);
     assert_eq!(text(&back).matches("Master label").count(), 1);
+    assert!(source.contains(r#"layout: "序章 & \"背景\"""#));
     assert!(source.contains("layout: layout-1"));
     let bundle = typst_source::write(&p, "assets").unwrap();
     let theme = bundle
@@ -695,7 +701,12 @@ fn shared_custom_theme_and_slide_links_survive() {
     )
     .unwrap();
     assert_eq!(theme.matches("#let layout-").count(), 1);
-    assert_eq!(bundle.source.matches("layout: layout-1").count(), 2);
+    let components = bundle
+        .assets
+        .iter()
+        .find(|a| a.path == "theme/theme.typ")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&components.bytes).contains("layout: layout-1"));
     assert!(theme.contains("#curve("));
     for package in [
         typst_source::SlidePackage::Touying,
@@ -771,6 +782,8 @@ fn nested_theme_assets_resolve_from_both_modules_and_remain_relocatable() {
     p.slides[0].elements.insert(0, picture(0., 0.));
     p.slides[0].elements.push(picture(400., 150.));
     p.slides[0].page_style = Some(PageStyle {
+        layout_name: None,
+        layout_type: None,
         template_positioned: false,
         source_slide: 1,
         decorations: vec![0],
