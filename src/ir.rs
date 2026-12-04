@@ -475,7 +475,7 @@ pub struct Slide {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageStyle {
-    /// A decorated slide uses multiple placeholders at their template positions.
+    /// Multiple placeholders are positioned relative to template artwork or a picture slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub template_positioned: bool,
     /// One-based first source page of the logical slide, shared by overlays.

@@ -586,7 +586,7 @@ This ordinary body paragraph determines the shared body typography.
 }
 
 #[test]
-fn decorated_layout_keeps_placeholder_positions_and_inherited_picture_mask() {
+fn picture_slots_keep_template_positions_and_inherited_masks() {
     let placeholder =
         |kind: &str, idx: u32| format!(r#"<p:nvPr><p:ph type="{kind}" idx="{idx}"/></p:nvPr>"#);
     let title = shape("Cover title").replace("<p:nvPr/>", &placeholder("title", 0));
@@ -594,12 +594,13 @@ fn decorated_layout_keeps_placeholder_positions_and_inherited_picture_mask() {
         .replace("<p:nvPr/>", &placeholder("pic", 1))
         .replace("prst=\"rect\"", "prst=\"ellipse\"")
         .replace("x=\"127000\"", "x=\"5080000\"");
-    let layout = slide(&format!(
-        "{}{title}{portrait_slot}",
-        shape("Layout caption")
-    ))
-    .replace("p:sld", "p:sldLayout");
-    for (local_geometry, inherits_mask) in [("", true), (r#"<a:prstGeom prst="rect"/>"#, false)] {
+    for (decoration, local_geometry, inherits_mask) in [
+        (shape("Layout caption"), "", true),
+        (String::new(), "", true),
+        (String::new(), r#"<a:prstGeom prst="rect"/>"#, false),
+    ] {
+        let layout =
+            slide(&format!("{decoration}{title}{portrait_slot}")).replace("p:sld", "p:sldLayout");
         let picture = format!(
             r#"<p:pic><p:nvPicPr><p:cNvPr id="3" name="Portrait"/>{}</p:nvPicPr><p:blipFill><a:blip r:embed="photo"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{local_geometry}</p:spPr></p:pic>"#,
             placeholder("pic", 1)
@@ -615,7 +616,7 @@ fn decorated_layout_keeps_placeholder_positions_and_inherited_picture_mask() {
                             ("photo", "image", "../media/photo.png"),
                         ]),
                     ),
-                    ("ppt/slideLayouts/layout.xml", layout.clone()),
+                    ("ppt/slideLayouts/layout.xml", layout),
                 ],
             ),
             "ppt/media/photo.png",
@@ -644,5 +645,38 @@ fn decorated_layout_keeps_placeholder_positions_and_inherited_picture_mask() {
         ) {
             assert_eq!(source, formatter.format_text(source).render().unwrap());
         }
+    }
+}
+
+#[test]
+fn gradient_text_compiles_in_both_layout_modes() {
+    let mut deck = import(&prose(
+        1,
+        "title",
+        [40., 30., 640., 60.],
+        &para("Gradient title"),
+    ));
+    let Element::Text(title) = &mut deck.slides[0].elements[0] else {
+        panic!("expected a title")
+    };
+    title.paragraphs[0].runs[0].style.fill = Some(Brush::Linear {
+        angle: 45.,
+        stops: vec![(0., [0, 255, 0, 255]), (1., [0, 0, 255, 255])],
+    });
+    for layout in [
+        typst_source::LayoutMode::Fixed,
+        typst_source::LayoutMode::Reflow,
+    ] {
+        let bundle = typst_source::write_with_options(
+            &deck,
+            "assets",
+            &typst_source::Options {
+                layout,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(bundle.source.contains("gradient.linear("));
+        assert!(text(&compile_bundle(&bundle).unwrap()).contains("Gradient title"));
     }
 }

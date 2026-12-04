@@ -98,7 +98,7 @@ pub(super) fn plan(slide: &Slide) -> Result<Plan, &'static str> {
         .as_ref()
         .is_some_and(|style| style.template_positioned)
     {
-        return Err("placeholder positions are part of the decorated slide layout");
+        return Err("placeholder positions are part of the slide layout");
     }
     plan_visible(slide, None)
 }

@@ -75,6 +75,7 @@ pub(super) fn read_slide(
         targets: BTreeMap::new(),
         record_targets: true,
         template_slots: 0,
+        has_template_picture: false,
         inherited_animation_parts: if boolean(root, "showMasterPhAnim", true) {
             layout_path
                 .iter()
@@ -197,7 +198,10 @@ pub(super) fn read_slide(
         &mut slide.elements,
     )?;
     slide.page_style = Some(PageStyle {
-        template_positioned: decoration_count > 0 && ctx.template_slots >= 2,
+        // A picture placeholder anchors a layout even when the master has no
+        // decoration. Its frame can span the slide beside the text and footer.
+        template_positioned: ctx.template_slots >= 2
+            && (decoration_count > 0 || ctx.has_template_picture),
         source_slide: page,
         decorations: (0..decoration_count).collect(),
     });
