@@ -152,6 +152,7 @@ pub(in crate::lower) fn paragraph(
             text: text.text.chars().filter(|&c| c != '\u{ad}').collect(),
             style,
             hyperlink,
+            first_slide_number: None,
             math: None,
             math_inline: false,
             math_justification: None,

@@ -6,6 +6,7 @@ use crate::ir::{
 use anyhow::{Context as _, Result, ensure};
 
 mod chart;
+mod editable;
 mod font;
 mod math;
 mod picture;
@@ -88,7 +89,7 @@ pub fn write_with_options(
     let mut writer = Writer {
         assets: Vec::new(),
         directory: asset_directory.into(),
-        in_theme: false,
+        in_subdirectory: false,
         reflow: (options.layout == LayoutMode::Reflow).then(|| reflow::Theme::new(presentation)),
     };
     let mut source = String::from(
@@ -122,6 +123,8 @@ pub fn write_with_options(
     if let Some(theme) = &writer.reflow {
         source.push_str(&theme.source());
     }
+    let mut components = editable::Components::new(presentation);
+    let mut pages = String::new();
     let mut physical_page = 0;
     for (index, slide) in presentation.slides.iter().enumerate() {
         ensure!(
@@ -136,13 +139,16 @@ pub fn write_with_options(
             .as_ref()
             .map_or(vec![None], |a| a.steps.iter().map(Some).collect());
         ensure!(!steps.is_empty(), "animation has no states");
+        let last_step = steps.len() - 1;
         for (step_index, step) in steps.into_iter().enumerate() {
+            let mut page = String::new();
+            let mut slots = editable::Slots::new(index + 1, slide);
             if physical_page > 0 {
-                source.push_str("\n#pagebreak()\n\n");
+                pages.push_str("\n#pagebreak()\n\n");
             }
             physical_page += 1;
-            source.push_str(&format!("// Slide {}\n#set page(width: {}pt, height: {}pt, margin: 0pt, numbering: none, fill: {}, background: [\n",
-            index+1,number(slide.width),number(slide.height),slide.background.map_or("none".into(),color)));
+            pages.push_str(&format!("#set page(width: {}pt, height: {}pt, margin: 0pt, numbering: none, fill: {}, background: [\n",
+            number(slide.width),number(slide.height),slide.background.map_or("none".into(),color)));
             let decorations = slide
                 .page_style
                 .as_ref()
@@ -153,42 +159,45 @@ pub fn write_with_options(
                     .elements
                     .get(i)
                     .ok_or_else(|| anyhow::anyhow!("decoration index is outside slide"))?;
-                source.push_str(&writer.element(element, [0., 0.])?);
+                pages.push_str(&writer.element(element, [0., 0.])?);
             }
-            source.push_str("])\n");
-            source.push_str(&format!(
+            pages.push_str("])\n");
+            page.push_str(&format!(
                 "#block(width: {}pt, height: {}pt, breakable: false)[\n",
                 number(slide.width),
                 number(slide.height)
             ));
+            if step_index == 0 {
+                page.push_str("  #if anchor != none [#metadata(none)#anchor]\n");
+            }
             if index == 0 && step_index == 0 {
-                source.push_str(&math_settings_source(presentation));
+                page.push_str(&math_settings_source(presentation));
             }
             if slide.animation.is_some() {
-                source.push_str(&format!(
+                page.push_str(&format!(
                     "  #metadata((typptx: \"overlay\", step: {step_index}))\n"
                 ));
             }
             if let Some(notes) = &slide.notes
                 && step_index == 0
             {
-                source.push_str(&format!(
+                page.push_str(&format!(
                     "  #metadata((typptx: \"speaker-note\", text: {}))\n",
-                    quote(notes)
+                    slots.bind("notes", quote(notes))
                 ));
             }
-            if let Some(flow) = writer.reflow_slide(slide, index)? {
-                source.push_str(&flow);
+            if let Some(flow) = writer.reflow_slide(slide, &mut slots)? {
+                page.push_str(&flow);
             } else {
-                source.push_str(&writer.reflow_reason(slide));
-                for (i, element) in slide.elements.iter().enumerate() {
-                    if !decorations.contains(&i) && step.is_none_or(|s| s.visible.contains(&i)) {
-                        source.push_str(&writer.element(element, [0., 0.])?);
-                    }
-                }
+                page.push_str(&writer.fixed_objects(
+                    slide,
+                    &mut slots,
+                    step.map(|s| s.visible.as_slice()),
+                    None,
+                )?);
             }
             for link in &slide.links {
-                source.push_str(&writer.element(
+                page.push_str(&writer.element(
                     &Element::Linked {
                         target: link.target.clone(),
                         element: Box::new(Element::Shape(link.region.clone())),
@@ -196,13 +205,15 @@ pub fn write_with_options(
                     [0., 0.],
                 )?);
             }
-            if step_index == 0 {
-                source.push_str(&format!("]<slide-{}>\n", index + 1));
-            } else {
-                source.push_str("]\n");
+            if step_index == last_step {
+                page.push_str("  #counter(\"typptx-slide\").step()\n");
             }
+            page.push_str("]\n");
+            pages.push_str(&components.call(slide, slots, page, step_index == 0));
         }
     }
+    source.push_str(&components.source());
+    source.push_str(&pages);
     writer.finish(source)
 }
 
@@ -210,7 +221,7 @@ struct Writer {
     assets: Vec<Asset>,
     directory: String,
     /// Image paths are relative to the Typst file containing the image call.
-    in_theme: bool,
+    in_subdirectory: bool,
     reflow: Option<reflow::Theme>,
 }
 
@@ -238,7 +249,7 @@ impl Writer {
     }
 
     fn asset_reference(&self, path: &str) -> String {
-        if self.in_theme {
+        if self.in_subdirectory {
             format!("../{path}")
         } else {
             path.into()
@@ -246,6 +257,11 @@ impl Writer {
     }
 
     fn asset(&mut self, extension: &str, bytes: &[u8]) -> Result<String> {
+        let path = self.asset_path(extension, bytes)?;
+        Ok(self.asset_reference(&path))
+    }
+
+    fn asset_path(&mut self, extension: &str, bytes: &[u8]) -> Result<String> {
         let extension = extension.to_ascii_lowercase();
         ensure!(
             matches!(
@@ -259,7 +275,7 @@ impl Writer {
             .iter()
             .find(|a| a.path.ends_with(&format!(".{extension}")) && a.bytes == bytes)
         {
-            return Ok(self.asset_reference(&asset.path));
+            return Ok(asset.path.clone());
         }
         let path = format!(
             "{}/image-{:03}.{extension}",
@@ -270,7 +286,7 @@ impl Writer {
             path: path.clone(),
             bytes: bytes.to_vec(),
         });
-        Ok(self.asset_reference(&path))
+        Ok(path)
     }
 
     fn element(&mut self, element: &Element, origin: [f64; 2]) -> Result<String> {
@@ -358,46 +374,7 @@ impl Writer {
             Element::Shape(shape) => curve(shape),
             Element::Table(table) => self.table(table)?,
             Element::Chart(chart) => self.chart(chart)?,
-            Element::Picture {
-                bounds,
-                clip,
-                extension,
-                bytes,
-                svg,
-                alt,
-            } => {
-                let (extension, bytes) = svg
-                    .as_ref()
-                    .map_or((extension.as_str(), bytes.as_slice()), |s| {
-                        ("svg", s.as_bytes())
-                    });
-                let mut path = self.asset(extension, bytes)?;
-                let rectangular_clip = clip.as_ref().and_then(|c| picture::rectangle(c));
-                if let Some(commands) = clip.as_ref().filter(|_| rectangular_clip.is_none()) {
-                    let masked = picture::masked_svg(*bounds, commands, extension, bytes)?;
-                    path = self.asset("svg", masked.as_bytes())?;
-                }
-                let image = format!(
-                    "#image({}, width: {}pt, height: {}pt, fit: \"stretch\", alt: {})",
-                    quote(&path),
-                    number(bounds.width),
-                    number(bounds.height),
-                    alt.as_ref().map_or("none".into(), |v| quote(v))
-                );
-                if let Some([l, t, r, b]) = rectangular_clip {
-                    format!(
-                        "#move(dx: {}pt, dy: {}pt)[#block(width: {}pt, height: {}pt, clip: true, breakable: false)[#place(top + left, dx: {}pt, dy: {}pt)[{image}]]]",
-                        number(l),
-                        number(t),
-                        number(r - l),
-                        number(b - t),
-                        number(-l),
-                        number(-t)
-                    )
-                } else {
-                    image
-                }
-            }
+            Element::Picture { .. } => self.picture_content(element, None)?,
             Element::Drawing { bounds, svg, .. } | Element::MathSvg { bounds, svg, .. } => {
                 let path = self.asset("svg", svg.as_bytes())?;
                 format!(
@@ -407,6 +384,67 @@ impl Writer {
                     number(bounds.height)
                 )
             }
+        })
+    }
+    fn picture_content(
+        &mut self,
+        element: &Element,
+        slots: Option<&mut editable::Slots>,
+    ) -> Result<String> {
+        let Element::Picture {
+            bounds,
+            clip,
+            extension,
+            bytes,
+            svg,
+            alt,
+        } = element
+        else {
+            unreachable!("expected a picture")
+        };
+
+        let (extension, bytes) = svg
+            .as_ref()
+            .map_or((extension.as_str(), bytes.as_slice()), |s| {
+                ("svg", s.as_bytes())
+            });
+        let mut path = self.asset_path(extension, bytes)?;
+        let rectangular_clip = clip.as_ref().and_then(|c| picture::rectangle(c));
+        if let Some(commands) = clip.as_ref().filter(|_| rectangular_clip.is_none()) {
+            let masked = picture::masked_svg(*bounds, commands, extension, bytes)?;
+            path = self.asset_path("svg", masked.as_bytes())?;
+        }
+        let (path, alt) = if let Some(slots) = slots {
+            let photo = slots.bind("photo", format!("path({})", quote(&path)));
+            let alt = alt
+                .as_ref()
+                .map_or("none".into(), |v| slots.bind("photo-alt", quote(v)));
+            (photo, alt)
+        } else {
+            (
+                quote(&self.asset_reference(&path)),
+                alt.as_ref().map_or("none".into(), |v| quote(v)),
+            )
+        };
+        let image = format!(
+            "#image({}, width: {}pt, height: {}pt, fit: \"stretch\", alt: {})",
+            path,
+            number(bounds.width),
+            number(bounds.height),
+            alt
+        );
+        Ok(if let Some([l, t, r, b]) = rectangular_clip {
+            format!(
+                "#move(dx: {}pt, dy: {}pt)[#block(width: {}pt, height: {}pt, clip: true, breakable: false)[#place(top + left, dx: {}pt, dy: {}pt)[{image}]]]",
+                number(l),
+                number(t),
+                number(r - l),
+                number(b - t),
+                number(-l),
+                number(-t)
+            )
+        } else {
+            image
         })
     }
 }

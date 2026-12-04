@@ -55,10 +55,13 @@ fn containing<'a>(p: &'a Presentation, word: &str) -> &'a TextBlock {
         .into_iter()
         .find_map(|e| match e {
             Element::Text(t)
-                if t.paragraphs
-                    .iter()
-                    .flat_map(|p| &p.runs)
-                    .any(|r| r.text.contains(word)) =>
+                if t.paragraphs.iter().any(|p| {
+                    p.runs
+                        .iter()
+                        .map(|r| r.text.as_str())
+                        .collect::<String>()
+                        .contains(word)
+                }) =>
             {
                 Some(t)
             }
@@ -162,15 +165,21 @@ fn two_columns_keep_independent_flow_and_shared_typography() {
 
 #[test]
 fn overflow_is_reported_without_shrinking_or_silently_adding_slides() {
-    let p = import(&prose(1, "body", [40., 30., 640., 400.], &para("Body")));
+    let mut p = import(&prose(1, "body", [40., 30., 640., 400.], &para("Body")));
+    p.slides.insert(
+        0,
+        import(&prose(1, "body", [40., 30., 640., 400.], &para("Opening")))
+            .slides
+            .remove(0),
+    );
     let mut b = bundle(&p, typst_source::SlidePackage::Plain);
     b.source = b.source.replace(
-        "\"Body\"",
-        &format!("{:?}", "Too much editable text. ".repeat(500)),
+        "[Body]",
+        &format!("[{}]", "Too much editable text. ".repeat(500)),
     );
     let error = compile_bundle(&b).unwrap_err();
     assert!(
-        format!("{error:#}").contains("Slide 1 exceeds its content area"),
+        format!("{error:#}").contains("Slide 2 exceeds its content area"),
         "{error:#}"
     );
 }
@@ -248,9 +257,7 @@ fn adding_a_list_item_keeps_nested_lists_native() {
         typst_source::SlidePackage::Plain,
     ] {
         let mut b = bundle(&p, format);
-        b.source = b
-            .source
-            .replace(r##"[#"Last"]"##, r##"[#"Last"], [Added item]"##);
+        b.source = b.source.replace("- Last", "- Last\n\n  - Added item");
         let back = compile_bundle(&b).unwrap();
         let paragraphs = elements(&back)
             .into_iter()
@@ -324,6 +331,14 @@ fn diagrams_move_as_a_unit_and_footer_placeholders_stay_fixed() {
         .concat(),
     );
     let mut b = bundle(&p, typst_source::SlidePackage::Touying);
+    assert!(b.source.contains("figures/slide-01-1.typ"));
+    let figure = b
+        .assets
+        .iter()
+        .find(|a| a.path == "figures/slide-01-1.typ")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&figure.bytes).contains("Diagram label"));
+    assert!(!b.source.contains("Diagram label"));
     let before = compile_bundle(&b).unwrap();
     b.source = b
         .source
@@ -453,7 +468,7 @@ fn cli_defaults_to_reflow_and_allows_explicit_fixed_layout() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        fs::read_to_string(path.with_extension("typ"))
+        fs::read_to_string(dir.path().join("theme/theme.typ"))
             .unwrap()
             .contains("#pptx-flow(")
     );
@@ -464,7 +479,7 @@ fn cli_defaults_to_reflow_and_allows_explicit_fixed_layout() {
         .unwrap();
     assert!(output.status.success());
     assert!(
-        !fs::read_to_string(path.with_extension("typ"))
+        !fs::read_to_string(dir.path().join("theme/theme.typ"))
             .unwrap()
             .contains("#pptx-flow(")
     );
@@ -492,7 +507,7 @@ fn a_separate_larger_top_line_is_reconstructed_as_a_title() {
         .concat(),
     );
     let b = bundle(&p, typst_source::SlidePackage::Touying);
-    assert!(b.source.contains("role: \"title\""));
+    assert!(b.source.contains("title: [Inferred heading]"));
     let back = compile_bundle(&b).unwrap();
     let heading = containing(&back, "Inferred").paragraphs[0].runs[0]
         .style
@@ -661,8 +676,9 @@ fn picture_slots_keep_template_positions_and_inherited_masks() {
                 .any(|e| matches!(e, Element::Picture { clip, bounds, .. }
             if clip.is_some() == inherits_mask && bounds.x == 400.))
         );
-        let bundle = bundle(&deck, typst_source::SlidePackage::Touying);
-        assert!(!bundle.source.contains("#pptx-flow("));
+        let mut bundle = bundle(&deck, typst_source::SlidePackage::Touying);
+        assert!(bundle.source.contains("photo: path("));
+        assert!(!bundle.source.contains("#place("));
         let compiled = compile_bundle(&bundle).unwrap();
         assert!(text(&compiled).contains("Cover title"));
 
@@ -675,6 +691,43 @@ fn picture_slots_keep_template_positions_and_inherited_masks() {
                 .map(|asset| std::str::from_utf8(&asset.bytes).unwrap()),
         ) {
             assert_eq!(source, formatter.format_text(source).render().unwrap());
+        }
+
+        if !inherits_mask {
+            let original = bundle
+                .assets
+                .iter()
+                .find(|a| a.path.ends_with(".png"))
+                .unwrap();
+            bundle.source = bundle
+                .source
+                .replace(&original.path, "assets/replacement.png");
+            let mut png = Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(8, 5, image::Rgba([20, 80, 120, 255]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            bundle.assets.push(typst_source::Asset {
+                path: "assets/replacement.png".into(),
+                bytes: png.into_inner(),
+            });
+            let after = compile_bundle(&bundle).unwrap();
+            let photo = |p: &Presentation| {
+                elements(p)
+                    .into_iter()
+                    .find_map(|e| match e {
+                        Element::Picture { bounds, bytes, .. } => Some((*bounds, bytes.clone())),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let (before_bounds, before_image) = photo(&compiled);
+            let (after_bounds, after_image) = photo(&after);
+            assert_eq!(after_bounds, before_bounds);
+            assert_ne!(after_image, before_image);
+            assert_eq!(
+                containing(&compiled, "Cover title").bounds,
+                containing(&after, "Cover title").bounds
+            );
         }
     }
 }
@@ -707,7 +760,262 @@ fn gradient_text_compiles_in_both_layout_modes() {
             },
         )
         .unwrap();
-        assert!(bundle.source.contains("gradient.linear("));
+        assert!(
+            bundle.source.contains("gradient.linear(")
+                || bundle.assets.iter().any(|a| a.path.ends_with(".typ")
+                    && String::from_utf8_lossy(&a.bytes).contains("gradient.linear("))
+        );
         assert!(text(&compile_bundle(&bundle).unwrap()).contains("Gradient title"));
+    }
+}
+
+#[test]
+fn agenda_lists_share_a_layout_and_can_be_extended_in_fixed_template_slots() {
+    let item = |s| para(s).replace("<a:pPr>", r#"<a:pPr><a:buAutoNum type="arabicPeriod"/>"#);
+    let mut deck = import(
+        &[
+            prose(1, "title", [40., 30., 640., 60.], &para("Agenda")),
+            prose(
+                2,
+                "body",
+                [40., 120., 640., 300.],
+                &[item("First"), item("Second"), para(""), para("")].concat(),
+            ),
+        ]
+        .concat(),
+    );
+    let mut next = deck.slides[0].clone();
+    let Element::Text(title) = &mut next.elements[0] else {
+        unreachable!()
+    };
+    title.paragraphs[0].runs[0].text = "Next agenda".into();
+    deck.slides.push(next);
+    for positioned in [false, true] {
+        for slide in &mut deck.slides {
+            slide.page_style.as_mut().unwrap().template_positioned = positioned;
+        }
+        let mut b = bundle(&deck, typst_source::SlidePackage::Touying);
+        assert_eq!(b.source.matches("#slide(").count(), 2);
+        assert_eq!(b.source.matches("layout: \"Title and Content\"").count(), 2);
+        assert!(!b.source.contains("variant:"));
+        assert!(b.source.contains(")[\n  + First"));
+        assert_eq!(b.source.matches("+ Second").count(), 2);
+        assert!(!b.source.contains("#place("));
+        let theme = b
+            .assets
+            .iter()
+            .find(|a| a.path == "theme/theme.typ")
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&theme.bytes)
+                .matches("(anchor: none, title: none, body) =>")
+                .count(),
+            1
+        );
+        b.source = b.source.replacen("+ Second", "+ Second\n  + Third", 1);
+        let after = compile_bundle(&b).unwrap();
+        assert_eq!(after.slides.len(), 2);
+        assert_eq!(text(&after).matches("Third").count(), 1);
+        let third = containing(&after, "Third")
+            .paragraphs
+            .iter()
+            .find(|p| p.runs.iter().any(|r| r.text.contains("Third")))
+            .unwrap();
+        assert!(matches!(third.bullet, Some(Bullet::Number { .. })));
+    }
+}
+
+#[test]
+fn local_overrides_of_a_named_layout_keep_their_own_geometry() {
+    let mut deck = import(&prose(1, "title", [40., 30., 640., 60.], &para("Opening")));
+    deck.slides[0].page_style.as_mut().unwrap().layout_name = Some("Opening".into());
+    let mut shifted = deck.slides[0].clone();
+    let Element::Text(title) = &mut shifted.elements[0] else {
+        unreachable!()
+    };
+    title.bounds.y += 90.;
+    title.paragraphs[0].runs[0].text = "Shifted".into();
+    deck.slides.push(shifted);
+    deck.slides.push(deck.slides[0].clone());
+    for format in [
+        typst_source::SlidePackage::Touying,
+        typst_source::SlidePackage::Plain,
+    ] {
+        let b = bundle(&deck, format);
+        assert_eq!(b.source.matches("layout: \"Opening\"").count(), 3);
+        assert_eq!(b.source.matches("variant: 2").count(), 1);
+        let after = compile_bundle(&b).unwrap();
+        assert_eq!(after.slides.len(), 3);
+        let y = |i: usize| {
+            after.slides[i]
+                .elements
+                .iter()
+                .find_map(|e| match e {
+                    Element::Text(t) => Some(t.bounds.y),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!((y(1) - y(0) - 90.).abs() < 0.01);
+        assert_eq!(y(2), y(0));
+    }
+}
+
+#[test]
+fn inserting_a_slide_renumbers_fields_and_keeps_links_to_animated_destinations() {
+    let field = para("Page ").replace(
+        "</a:r></a:p>",
+        r#"</a:r><a:fld type="slidenum" id="n"><a:t>0</a:t></a:fld></a:p>"#,
+    );
+    let body = [
+        prose(
+            3,
+            "hdr",
+            [40., 0., 640., 20.],
+            &field.replace("Page ", "Header "),
+        ),
+        prose(1, "title", [40., 30., 640., 60.], &para("Opening")),
+        prose(2, "ftr", [40., 500., 640., 35.], &field),
+    ]
+    .concat();
+    let mut deck = pptx::read(&numbered_fixture(&body, vec![], 12)).unwrap();
+    let style = deck.slides[0].page_style.as_mut().unwrap();
+    style.layout_name = Some("Opening".into());
+    style.decorations = vec![0];
+    let mut target = deck.slides[0].clone();
+    target.animation = Some(Animation {
+        source_pages: vec![2, 3],
+        steps: vec![
+            AnimationStep {
+                visible: vec![0, 2],
+            },
+            AnimationStep {
+                visible: vec![0, 1, 2],
+            },
+        ],
+    });
+    deck.slides.push(target);
+    let Element::Text(heading) = &mut deck.slides[0].elements[1] else {
+        unreachable!()
+    };
+    heading.paragraphs[0].runs[0].hyperlink = Some(LinkTarget::Slide(2));
+
+    for format in [
+        typst_source::SlidePackage::Touying,
+        typst_source::SlidePackage::Plain,
+    ] {
+        let mut b = bundle(&deck, format);
+        assert_eq!(b.source.matches("anchor: <slide-2>").count(), 1);
+        let first = b.source.find("\n#slide(").unwrap();
+        let mut inserted = String::from("\n#slide(layout: \"Opening\", title: [Inserted])\n");
+        if format == typst_source::SlidePackage::Plain {
+            inserted.push_str("#pagebreak()\n");
+        }
+        b.source.insert_str(first, &inserted);
+        let after = compile_bundle(&b).unwrap();
+        assert_eq!(after.slides.len(), 3);
+        for (index, slide) in after.slides.iter().enumerate() {
+            for prefix in ["Header", "Page"] {
+                let page_number = format!("{prefix} {}", 12 + index);
+                let matches_field = |element: &Element| {
+                    element.walk().any(|e| match e {
+                        Element::Text(t) => t.paragraphs.iter().any(|p| {
+                            p.runs.iter().map(|r| r.text.as_str()).collect::<String>()
+                                == page_number
+                        }),
+                        _ => false,
+                    })
+                };
+                if let Some(animation) = &slide.animation {
+                    assert_eq!(animation.steps.len(), 2);
+                    for step in &animation.steps {
+                        assert!(
+                            step.visible
+                                .iter()
+                                .any(|&i| matches_field(&slide.elements[i])),
+                            "{page_number}"
+                        );
+                    }
+                } else {
+                    assert!(slide.elements.iter().any(matches_field), "{page_number}");
+                }
+            }
+        }
+        assert!(after.slides[2].animation.is_some());
+        let links_to_destination =
+            after.slides[1]
+                .elements
+                .iter()
+                .flat_map(Element::walk)
+                .any(|e| match e {
+                    Element::Text(t) => t
+                        .paragraphs
+                        .iter()
+                        .flat_map(|p| &p.runs)
+                        .any(|r| r.hyperlink == Some(LinkTarget::Slide(3))),
+                    _ => false,
+                });
+        assert!(links_to_destination);
+    }
+}
+
+#[test]
+fn comparison_columns_follow_placeholders_when_the_shapes_are_reordered() {
+    let item = |s| para(s).replace("<a:pPr>", r#"<a:pPr><a:buChar char="•"/>"#);
+    let body = [
+        prose(1, "title", [15., 10., 650., 40.], &para("Comparison title")),
+        prose(2, "body", [370., 130., 300., 250.], &item("Right item")),
+        prose(3, "body", [30., 80., 300., 45.], &para("First product")),
+        prose(4, "body", [370., 80., 300., 45.], &para("Second product")),
+        prose(5, "body", [30., 130., 300., 250.], &item("Left item")),
+    ]
+    .concat();
+    let layout = format!(
+        r#"<p:sldLayout xmlns:p="{P}" type="twoTxTwoObj"><p:cSld name="製品の比較"><p:spTree/></p:cSld></p:sldLayout>"#
+    );
+    let deck = pptx::read(&fixture(
+        &body,
+        vec![
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                rels(&[("layout", "slideLayout", "../slideLayouts/comparison.xml")]),
+            ),
+            ("ppt/slideLayouts/comparison.xml", layout),
+        ],
+    ))
+    .unwrap();
+    for layout in [
+        typst_source::LayoutMode::Reflow,
+        typst_source::LayoutMode::Fixed,
+    ] {
+        for format in [
+            typst_source::SlidePackage::Touying,
+            typst_source::SlidePackage::Plain,
+        ] {
+            let mut b = typst_source::write_with_options(
+                &deck,
+                "assets",
+                &typst_source::Options {
+                    layout,
+                    slide_package: format,
+                },
+            )
+            .unwrap();
+            let call = b.source.rsplit_once("#slide(").unwrap().1;
+            let (_, columns) = call.split_once("left-column:").unwrap();
+            let (left, right) = columns.split_once("right-column:").unwrap();
+            assert!(left.contains("heading: [First product]") && left.contains("- Left item"));
+            assert!(right.contains("heading: [Second product]") && right.contains("- Right item"));
+            assert!(!call.contains("body-2"));
+            b.source = b
+                .source
+                .replace("- Right item", "- Right item\n    - Added feature");
+            let after = compile_bundle(&b).unwrap();
+            assert_eq!(text(&after).matches("Added feature").count(), 1);
+            assert!(
+                containing(&after, "Added feature").bounds.x
+                    > containing(&after, "Left item").bounds.x + 250.
+            );
+        }
     }
 }

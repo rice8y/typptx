@@ -38,7 +38,7 @@ pub(super) struct Plan {
     pub fixed: Vec<usize>,
 }
 
-pub(super) fn text(element: &Element) -> Option<&TextBlock> {
+pub(in crate::typst_source) fn text(element: &Element) -> Option<&TextBlock> {
     match element {
         Element::Text(t) => Some(t),
         Element::Linked { element, .. } => text(element),

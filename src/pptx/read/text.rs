@@ -350,6 +350,7 @@ fn run(text: String, style: TextStyle) -> Run {
         text,
         style,
         hyperlink: None,
+        first_slide_number: None,
         math: None,
         math_inline: false,
         math_justification: None,
@@ -388,12 +389,13 @@ fn inline(
             if style.baseline.abs() > 0.001 {
                 style.size *= 2. / 3.;
             }
-            let value: String =
-                if node.tag_name().name() == "fld" && node.attribute("type") == Some("slidenum") {
-                    ctx.slide_number.to_string()
-                } else {
-                    children(node, "t").filter_map(|t| t.text()).collect()
-                };
+            let is_number =
+                node.tag_name().name() == "fld" && node.attribute("type") == Some("slidenum");
+            let value = if is_number {
+                ctx.slide_number.to_string()
+            } else {
+                children(node, "t").filter_map(|t| t.text()).collect()
+            };
             let hyperlink = child(node, "rPr")
                 .and_then(|p| child(p, "hlinkClick"))
                 .and_then(|n| ctx.hyperlink(n));
@@ -402,6 +404,7 @@ fn inline(
                 style.font = font;
                 style.pitch_family = pitch;
                 let mut r = run(value, style);
+                r.first_slide_number = is_number.then(|| ctx.slide_number - (ctx.page as i64 - 1));
                 r.hyperlink = hyperlink.clone();
                 out.push(r);
             }
