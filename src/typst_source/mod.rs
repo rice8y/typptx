@@ -3,9 +3,10 @@
 use crate::ir::{
     Brush, Chart, Element, LinkTarget, PathCommand, Presentation, Rect, Stroke, VectorShape,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 
 mod chart;
+mod font;
 mod math;
 mod picture;
 mod reflow;
@@ -116,10 +117,7 @@ pub fn write_with_options(
     }
     if options.slide_package == SlidePackage::Touying {
         let source = writer.touying(presentation)?;
-        return Ok(SourceBundle {
-            source,
-            assets: writer.assets,
-        });
+        return writer.finish(source);
     }
     if let Some(theme) = &writer.reflow {
         source.push_str(&theme.source());
@@ -205,10 +203,7 @@ pub fn write_with_options(
             }
         }
     }
-    Ok(SourceBundle {
-        source,
-        assets: writer.assets,
-    })
+    writer.finish(source)
 }
 
 struct Writer {
@@ -220,6 +215,28 @@ struct Writer {
 }
 
 impl Writer {
+    fn finish(mut self, source: String) -> Result<SourceBundle> {
+        let formatter = typstyle_core::Typstyle::default();
+        let source = formatter
+            .format_text(source)
+            .render()
+            .context("formatting generated slide source")?;
+        for asset in &mut self.assets {
+            if asset.path.ends_with(".typ") {
+                let module = String::from_utf8(std::mem::take(&mut asset.bytes))?;
+                asset.bytes = formatter
+                    .format_text(module)
+                    .render()
+                    .with_context(|| format!("formatting generated module {}", asset.path))?
+                    .into_bytes();
+            }
+        }
+        Ok(SourceBundle {
+            source,
+            assets: self.assets,
+        })
+    }
+
     fn asset_reference(&self, path: &str) -> String {
         if self.in_theme {
             format!("../{path}")

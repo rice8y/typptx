@@ -45,6 +45,13 @@ pub(super) fn read_elements<'a>(
         let result = read_element(ctx, node, &layers, text_roots, depth, None);
         match result {
             Ok(mut elements) => {
+                if depth == 0
+                    && !templates
+                    && !elements.is_empty()
+                    && occupies_template_slot(&layers)
+                {
+                    ctx.template_slots += 1;
+                }
                 if let Some(link) = properties
                     .and_then(|p| child(p, "hlinkClick"))
                     .and_then(|n| ctx.hyperlink(n))
@@ -94,6 +101,42 @@ pub(super) fn read_elements<'a>(
     Ok(())
 }
 
+/// PowerPoint often writes a copy of the layout transform onto the slide.
+fn occupies_template_slot(layers: &[Node<'_, '_>]) -> bool {
+    let Some((shape, ancestors)) = layers.split_last() else {
+        return false;
+    };
+    let Some(ph) = inheritance::placeholder(*shape) else {
+        return false;
+    };
+    if matches!(ph.attribute("type"), Some("ftr" | "hdr" | "dt" | "sldNum")) {
+        return false;
+    }
+    let Some(slot) = ancestors
+        .iter()
+        .rev()
+        .find_map(|n| object_transform(*n))
+        .and_then(|n| geometry::bounds(n).ok())
+    else {
+        return false;
+    };
+    let Some(transform) = object_transform(*shape) else {
+        return true;
+    };
+    geometry::bounds(transform).is_ok_and(|frame| {
+        // Tables can grow downwards within a layout slot.
+        (frame.x - slot.x).abs() < 0.5
+            && (frame.y - slot.y).abs() < 0.5
+            && (frame.width - slot.width).abs() < 0.5
+    })
+}
+
+fn object_transform<'a>(node: Node<'a, 'a>) -> Option<Node<'a, 'a>> {
+    child(node, "spPr")
+        .and_then(|p| child(p, "xfrm"))
+        .or_else(|| child(node, "xfrm"))
+}
+
 pub(super) fn read_element<'a>(
     ctx: &mut Context<'_>,
     node: Node<'a, 'a>,
@@ -117,11 +160,7 @@ pub(super) fn read_element<'a>(
         matches!(name, "sp" | "cxnSp" | "pic" | "graphicFrame"),
         "unsupported slide object: {name}"
     );
-    let transform = layers.iter().rev().find_map(|n| {
-        child(*n, "spPr")
-            .and_then(|p| child(p, "xfrm"))
-            .or_else(|| child(*n, "xfrm"))
-    });
+    let transform = layers.iter().rev().find_map(|n| object_transform(*n));
     // Chart Drawing anchors supply the frame even when spPr omits xfrm.
     // An optional xfrm still supplies rotation and reflection.
     let bounds = match anchor_bounds {
@@ -132,7 +171,7 @@ pub(super) fn read_element<'a>(
     };
     let mut elements = match name {
         "sp" | "cxnSp" => read_shape(ctx, node, layers, text_roots, bounds, transform)?,
-        "pic" => read_picture(ctx, node, bounds, transform)?,
+        "pic" => read_picture(ctx, node, layers, bounds, transform)?,
         "graphicFrame" => read_graphic_frame(ctx, node, bounds, depth)?,
         _ => unreachable!(),
     };
@@ -308,10 +347,7 @@ fn read_shape<'a>(
     for line in props.iter().filter_map(|p| child(*p, "ln")) {
         ends.overlay(line);
     }
-    let geom = props
-        .iter()
-        .rev()
-        .find_map(|p| child(*p, "custGeom").or_else(|| child(*p, "prstGeom")));
+    let geom = shape_geometry(layers);
     let mut elements = Vec::new();
     if let Some(image_fill) = fill_node.filter(|n| n.tag_name().name() == "blipFill") {
         let source = (Some(image_fill) == style_node).then(|| ctx.theme.part.clone());
@@ -337,15 +373,26 @@ fn read_shape<'a>(
     Ok(elements)
 }
 
+fn shape_geometry<'a>(layers: &[Node<'a, 'a>]) -> Option<Node<'a, 'a>> {
+    layers
+        .iter()
+        .rev()
+        .filter_map(|layer| child(*layer, "spPr"))
+        .find_map(|properties| {
+            child(properties, "custGeom").or_else(|| child(properties, "prstGeom"))
+        })
+}
+
 fn read_picture<'a>(
     ctx: &mut Context<'_>,
     node: Node<'a, 'a>,
+    layers: &[Node<'a, 'a>],
     bounds: Rect,
     transform: Option<Node<'a, 'a>>,
 ) -> Result<Vec<Element>> {
     let fill = child(node, "blipFill").context("picture has no image fill")?;
     let properties = child(node, "spPr");
-    let geom = properties.and_then(|n| child(n, "custGeom").or_else(|| child(n, "prstGeom")));
+    let geom = shape_geometry(layers);
     let mut elements = Vec::new();
     if let Some(background) = properties.and_then(inheritance::fill) {
         ensure!(

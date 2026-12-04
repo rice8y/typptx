@@ -260,6 +260,7 @@ fn convert_document(
             links: Vec::new(),
             animation: None,
             page_style: embed_fonts.then(|| PageStyle {
+                template_positioned: false,
                 source_slide: source_slides[page_idx],
                 decorations: Vec::new(),
             }),

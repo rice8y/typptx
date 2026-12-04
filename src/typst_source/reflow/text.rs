@@ -1,3 +1,4 @@
+use super::super::font::Face;
 use super::{Writer, base_style, flow_style, number, quote};
 use crate::{
     ir::{Bullet, Paragraph, Run, TextStyle},
@@ -25,11 +26,14 @@ impl Writer {
     ) -> Result<String> {
         let paint = self.reflow.as_ref().unwrap().paint(base);
         let body = self.flow_sequence(paragraphs, base)?;
-        let weight = if base.bold { "bold" } else { "regular" };
+        let face = Face::new(&base.font, base.bold);
+        let stretch = face
+            .stretch
+            .map_or(String::new(), |value| format!(", stretch: {value}"));
         Ok(format!(
-            "#pptx-prose(role: {}, fill: {paint}, weight: {}, lang: {})[\n{body}\n]",
+            "#pptx-prose(role: {}, fill: {paint}, weight: {}{stretch}, lang: {})[\n{body}\n]",
             quote(role),
-            quote(weight),
+            quote(face.weight),
             quote(language(&base.language)),
         ))
     }
@@ -192,8 +196,13 @@ impl Writer {
     fn flow_run(&self, run: &Run, base: &TextStyle) -> String {
         let s = &run.style;
         let mut args = Vec::new();
-        if s.font != base.font {
-            args.push(format!("font: {}", quote(&s.font)));
+        let face = Face::new(&s.font, s.bold);
+        let base_face = Face::new(&base.font, base.bold);
+        if face.family != base_face.family {
+            args.push(format!("font: {}", quote(face.family)));
+        }
+        if face.stretch != base_face.stretch {
+            args.push(format!("stretch: {}", face.stretch.unwrap_or("100%")));
         }
         if (s.size - base.size).abs() > 0.01 && base.size > 0. {
             args.push(format!("size: {}em", number(s.size / base.size)));
@@ -201,11 +210,8 @@ impl Writer {
         if s.color != base.color || s.fill != base.fill {
             args.push(format!("fill: {}", self.reflow.as_ref().unwrap().paint(s)));
         }
-        if s.bold != base.bold {
-            args.push(format!(
-                "weight: {}",
-                quote(if s.bold { "bold" } else { "regular" })
-            ));
+        if face.weight != base_face.weight {
+            args.push(format!("weight: {}", quote(face.weight)));
         }
         if s.italic {
             args.push("style: \"italic\"".into());

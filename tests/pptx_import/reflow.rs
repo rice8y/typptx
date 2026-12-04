@@ -165,8 +165,8 @@ fn overflow_is_reported_without_shrinking_or_silently_adding_slides() {
     let p = import(&prose(1, "body", [40., 30., 640., 400.], &para("Body")));
     let mut b = bundle(&p, typst_source::SlidePackage::Plain);
     b.source = b.source.replace(
-        "#(\"Body\")",
-        &format!("#({:?})", "Too much editable text. ".repeat(500)),
+        "\"Body\"",
+        &format!("{:?}", "Too much editable text. ".repeat(500)),
     );
     let error = compile_bundle(&b).unwrap_err();
     assert!(
@@ -217,9 +217,9 @@ fn adding_a_list_item_keeps_nested_lists_native() {
         typst_source::SlidePackage::Plain,
     ] {
         let mut b = bundle(&p, format);
-        let last = b.source.find("#(\"Last\")").unwrap();
-        let close = last + b.source[last..].find("\n)").unwrap();
-        b.source.insert_str(close, ",\n  [Added item]");
+        b.source = b
+            .source
+            .replace(r##"[#"Last"]"##, r##"[#"Last"], [Added item]"##);
         let back = compile_bundle(&b).unwrap();
         let paragraphs = elements(&back)
             .into_iter()
@@ -582,5 +582,67 @@ This ordinary body paragraph determines the shared body typography.
             "padding inflated the table: {}",
             t.bounds.height
         );
+    }
+}
+
+#[test]
+fn decorated_layout_keeps_placeholder_positions_and_inherited_picture_mask() {
+    let placeholder =
+        |kind: &str, idx: u32| format!(r#"<p:nvPr><p:ph type="{kind}" idx="{idx}"/></p:nvPr>"#);
+    let title = shape("Cover title").replace("<p:nvPr/>", &placeholder("title", 0));
+    let portrait_slot = shape("Placeholder")
+        .replace("<p:nvPr/>", &placeholder("pic", 1))
+        .replace("prst=\"rect\"", "prst=\"ellipse\"")
+        .replace("x=\"127000\"", "x=\"5080000\"");
+    let layout = slide(&format!(
+        "{}{title}{portrait_slot}",
+        shape("Layout caption")
+    ))
+    .replace("p:sld", "p:sldLayout");
+    for (local_geometry, inherits_mask) in [("", true), (r#"<a:prstGeom prst="rect"/>"#, false)] {
+        let picture = format!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="3" name="Portrait"/>{}</p:nvPicPr><p:blipFill><a:blip r:embed="photo"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{local_geometry}</p:spPr></p:pic>"#,
+            placeholder("pic", 1)
+        );
+        let bytes = with_image(
+            fixture(
+                &format!("{title}{picture}"),
+                vec![
+                    (
+                        "ppt/slides/_rels/slide1.xml.rels",
+                        rels(&[
+                            ("layout", "slideLayout", "../slideLayouts/layout.xml"),
+                            ("photo", "image", "../media/photo.png"),
+                        ]),
+                    ),
+                    ("ppt/slideLayouts/layout.xml", layout.clone()),
+                ],
+            ),
+            "ppt/media/photo.png",
+            &sample_png(),
+        );
+        let deck = pptx::read(&bytes).unwrap();
+        assert!(deck.diagnostics.is_empty());
+        assert!(
+            elements(&deck)
+                .into_iter()
+                .any(|e| matches!(e, Element::Picture { clip, bounds, .. }
+            if clip.is_some() == inherits_mask && bounds.x == 400.))
+        );
+        let bundle = bundle(&deck, typst_source::SlidePackage::Touying);
+        assert!(!bundle.source.contains("#pptx-flow("));
+        let compiled = compile_bundle(&bundle).unwrap();
+        assert!(text(&compiled).contains("Cover title"));
+
+        let formatter = typstyle_core::Typstyle::default();
+        for source in std::iter::once(bundle.source.as_str()).chain(
+            bundle
+                .assets
+                .iter()
+                .filter(|asset| asset.path.ends_with(".typ"))
+                .map(|asset| std::str::from_utf8(&asset.bytes).unwrap()),
+        ) {
+            assert_eq!(source, formatter.format_text(source).render().unwrap());
+        }
     }
 }

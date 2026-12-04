@@ -725,6 +725,7 @@ fn nested_theme_assets_resolve_from_both_modules_and_remain_relocatable() {
     p.slides[0].elements.insert(0, picture(0., 0.));
     p.slides[0].elements.push(picture(400., 150.));
     p.slides[0].page_style = Some(PageStyle {
+        template_positioned: false,
         source_slide: 1,
         decorations: vec![0],
     });
@@ -2596,7 +2597,12 @@ fn independent_text_rotation_keeps_the_shape_and_survives_pptx_serialization() {
             .any(|e| matches!(e, Element::Text(b) if b.text_rotation == 90.))
     );
     let (_, source) = compile_import(&p);
-    assert!(source.contains("rotate(90deg"));
+    assert!(
+        source
+            .split_whitespace()
+            .collect::<String>()
+            .contains("rotate(90deg")
+    );
 }
 
 #[test]

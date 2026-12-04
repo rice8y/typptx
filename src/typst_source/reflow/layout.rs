@@ -93,6 +93,13 @@ pub(super) fn plan(slide: &Slide) -> Result<Plan, &'static str> {
     if !slide.links.is_empty() {
         return Err("independent hyperlink regions require the original coordinates");
     }
+    if slide
+        .page_style
+        .as_ref()
+        .is_some_and(|style| style.template_positioned)
+    {
+        return Err("placeholder positions are part of the decorated slide layout");
+    }
     plan_visible(slide, None)
 }
 
@@ -107,7 +114,9 @@ pub(super) fn typography_ids(slide: &Slide) -> Vec<(usize, bool)> {
                 plan.node.text_ids(&mut ids);
             }
         }
-    } else if let Ok(plan) = plan(slide) {
+    } else if slide.links.is_empty()
+        && let Ok(plan) = plan_visible(slide, None)
+    {
         plan.node.text_ids(&mut ids);
     }
     // Background drawings can keep a whole slide on a fixed canvas. Long
