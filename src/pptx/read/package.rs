@@ -76,7 +76,7 @@ impl Package {
                 } else {
                     format!("/{}", r.target)
                 };
-                let escape = crate::pptx::chart::escape;
+                let escape = crate::pptx::xml::escape_attribute;
                 xml.push_str(&format!(
                     "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"{}/>",
                     escape(&r.id),

@@ -1,5 +1,5 @@
 use super::{Writer, brush, color, link, math, number, quote, stroke};
-use crate::ir::*;
+use crate::ir::{Bullet, Paragraph, Run, TextBlock};
 use anyhow::{Result, bail};
 
 impl Writer {

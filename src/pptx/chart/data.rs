@@ -1,51 +1,7 @@
-use crate::ir::*;
+use crate::ir::{Chart, ChartData, ChartSource, ChartValues};
+use crate::pptx::xml::{apply_edits as apply, decode_xstring as decode, encode_xstring as encode};
 use anyhow::{Context, Result, ensure};
 use roxmltree::{Document, Node};
-use std::ops::Range;
-
-/// Encode literal escape-like text and XML-forbidden controls as ST_Xstring.
-pub(crate) fn encode(value: &str) -> String {
-    let mut result = String::new();
-    for (i, c) in value.char_indices() {
-        let bytes = &value.as_bytes()[i..];
-        if c == '_'
-            && bytes.len() >= 7
-            && bytes.starts_with(b"_x")
-            && bytes[6] == b'_'
-            && bytes[2..6].iter().all(u8::is_ascii_hexdigit)
-        {
-            result.push_str("_x005F_");
-        } else if c == '\r' || c < ' ' && c != '\t' && c != '\n' {
-            result.push_str(&format!("_x{:04X}_", c as u32));
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
-// Decode once: _x005F_x0041_ represents the literal text _x0041_. Use UTF-16
-// units so adjacent escapes for a surrogate pair also produce one character.
-pub(crate) fn decode(value: &str) -> String {
-    let mut units = Vec::new();
-    let mut remaining = value;
-    while !remaining.is_empty() {
-        let bytes = remaining.as_bytes();
-        if bytes.len() >= 7
-            && bytes.starts_with(b"_x")
-            && bytes[6] == b'_'
-            && bytes[2..6].iter().all(u8::is_ascii_hexdigit)
-        {
-            units.push(u16::from_str_radix(&remaining[2..6], 16).unwrap());
-            remaining = &remaining[7..];
-        } else {
-            let c = remaining.chars().next().unwrap();
-            units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
-            remaining = &remaining[c.len_utf8()..];
-        }
-    }
-    String::from_utf16_lossy(&units)
-}
 
 fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     n.children()
@@ -208,7 +164,7 @@ fn render(n: Node<'_, '_>, data: &ChartData) -> Result<String> {
             format!(
                 " xmlns{}=\"{}\"",
                 ns.name().map_or(String::new(), |p| format!(":{p}")),
-                super::escape(ns.uri())
+                crate::pptx::xml::escape_attribute(ns.uri())
             )
         })
         .collect::<String>();
@@ -218,7 +174,7 @@ fn render(n: Node<'_, '_>, data: &ChartData) -> Result<String> {
             "<{tag}{namespaces}{attrs} ptCount=\"{count}\"{}>",
             data.format_code.as_ref().map_or(String::new(), |s| format!(
                 " formatCode=\"{}\"",
-                super::escape(s)
+                crate::pptx::xml::escape_attribute(s)
             ))
         )
     } else {
@@ -228,7 +184,7 @@ fn render(n: Node<'_, '_>, data: &ChartData) -> Result<String> {
         if let Some(format) = &data.format_code {
             xml.push_str(&format!(
                 "<{prefix}formatCode>{}</{prefix}formatCode>",
-                super::escape(format)
+                crate::pptx::xml::escape_attribute(format)
             ));
         }
         xml.push_str(&format!("<{prefix}ptCount val=\"{count}\"/>"));
@@ -261,7 +217,10 @@ fn render(n: Node<'_, '_>, data: &ChartData) -> Result<String> {
         }
         for (i, value) in level.into_iter().enumerate() {
             if let Some(value) = value {
-                let value = super::escape(&if matches!(data.values, ChartValues::Numbers(_)) {
+                let value = crate::pptx::xml::escape_attribute(&if matches!(
+                    data.values,
+                    ChartValues::Numbers(_)
+                ) {
                     value
                 } else {
                     encode(&value)
@@ -301,22 +260,12 @@ fn attributes(n: Node<'_, '_>, exclude: &[&str]) -> String {
                 .and_then(|ns| n.lookup_prefix(ns))
                 .map_or(String::new(), |p| format!("{p}:"));
             let name = format!("{prefix}{}", a.name());
-            format!(" {name}=\"{}\"", super::escape(a.value()))
+            format!(
+                " {name}=\"{}\"",
+                crate::pptx::xml::escape_attribute(a.value())
+            )
         })
         .collect()
-}
-
-pub(crate) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String> {
-    edits.sort_by_key(|(range, _)| (range.start, range.end));
-    ensure!(
-        edits.windows(2).all(|w| w[0].0.end <= w[1].0.start),
-        "overlapping chart edits"
-    );
-    let mut result = xml.to_string();
-    for (range, value) in edits.into_iter().rev() {
-        result.replace_range(range, &value);
-    }
-    Ok(result)
 }
 
 pub(crate) fn materialize(chart: &Chart) -> Result<ChartSource> {

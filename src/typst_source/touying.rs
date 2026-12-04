@@ -1,5 +1,5 @@
 use super::{Asset, Writer, color, number, quote};
-use crate::ir::*;
+use crate::ir::{Element, Presentation};
 use anyhow::{Result, ensure};
 
 #[derive(PartialEq)]

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Asset, Chart, Result, Writer, number, quote};
 
 impl Writer {
     pub(super) fn chart(&mut self, chart: &Chart) -> Result<String> {

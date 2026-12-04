@@ -1,5 +1,5 @@
-use super::package::*;
-use crate::ir::*;
+use super::package::{boolean, child, children, measure, number, parse};
+use crate::ir::{Brush, Element, PathCommand, Rect, Stroke, VectorShape};
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::Node;
 use std::collections::BTreeMap;

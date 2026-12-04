@@ -1,7 +1,12 @@
 //! Cached-series trendlines become editable paths, equations and legend keys.
-use super::*;
-mod fit;
+use super::{
+    Context, Element, Node, Rect, Result, Series, Stroke, TextStyle, child, children, clip_segment,
+    content, ensure, flag, label, line_style, number, polyline, rectangle, text, text_style, val,
+    xy_plot,
+};
 use fit::Fit;
+
+mod fit;
 
 pub(super) struct Trendline<'a> {
     node: Node<'a, 'a>,

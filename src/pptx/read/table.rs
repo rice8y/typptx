@@ -1,5 +1,9 @@
-use super::{Context, package::*, text};
-use crate::ir::*;
+use super::{
+    Context,
+    package::{boolean, child, children, coordinate, number, parse},
+    text,
+};
+use crate::ir::{Rect, Stroke, Table, TableCell};
 use anyhow::{Context as _, Result, ensure};
 use roxmltree::Node;
 

@@ -2,7 +2,7 @@
 //! OOXML records smoothing as a boolean, not as saved control points. A
 //! centripetal Catmull-Rom spline handles duplicate/reversed XY coordinates
 //! without dividing by an x difference or replacing curves with straight lines.
-use super::*;
+use super::{Element, PathCommand, Rect, Stroke, VectorShape};
 type Point = [f64; 2];
 type Cubic = [Point; 4];
 

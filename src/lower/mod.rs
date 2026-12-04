@@ -1,4 +1,18 @@
 //! Lower compiled Typst pages to the portable presentation model.
+
+use crate::compiler::capture::{Capture, Kind, Leaf};
+use crate::compiler::diagnostics::{self, Origin};
+pub use crate::graphics::rgba;
+use crate::ir::{Chart, Element, PageStyle, PathCommand, Presentation, Rect, Slide, VectorShape};
+use crate::lower::pictures::{native_image, prepare_inline_objects};
+use crate::lower::structure::{parent_structure, structure};
+use crate::lower::text::{fragment_owner, native_fragment};
+use anyhow::{Result, anyhow, ensure};
+use std::collections::BTreeMap;
+use typst::layout::FrameItem;
+use typst::visualize::Paint;
+use typst_layout::PagedDocument;
+
 mod animation;
 mod bibliography;
 mod chart;
@@ -9,19 +23,6 @@ mod pictures;
 mod structure;
 mod table;
 mod text;
-
-use crate::compiler::capture::{Capture, Kind, Leaf};
-use crate::compiler::diagnostics::{self, Origin};
-pub use crate::graphics::rgba;
-use crate::ir::*;
-use crate::lower::pictures::{native_image, prepare_inline_objects};
-use crate::lower::structure::{parent_structure, structure};
-use crate::lower::text::{fragment_owner, native_fragment};
-use anyhow::{Result, anyhow, ensure};
-use std::collections::BTreeMap;
-use typst::layout::FrameItem;
-use typst::visualize::Paint;
-use typst_layout::PagedDocument;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum MathFormat {

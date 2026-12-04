@@ -1,5 +1,5 @@
 //! Lower supported SVG filter chains to effects on native object groups.
-use super::*;
+use super::{Contours, Effect, Rect, Result, Transform, anyhow, bail, contains, ensure, tiny};
 use usvg::filter::{ColorInterpolation, Input, Kind};
 
 pub(super) fn convert(g: &usvg::Group, scale: Transform, clip: &Contours) -> Result<Vec<Effect>> {

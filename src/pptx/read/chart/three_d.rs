@@ -1,6 +1,10 @@
 //! Vector preview of native 3D charts. View parameters follow ISO 29500 and
 //! MS-OE376 2.1.1501/2.1.1542; camera fitting and lighting remain renderer choices.
-use super::*;
+use super::{
+    Brush, Context, Element, Node, Rect, Result, Series, Stroke, TextStyle, axis, child, children,
+    data_label, data_range, ensure, fill, flag, grid_stroke, label, line_style, logarithmic_values,
+    numeric, palette, point_fill, polyline, shape_stroke, text_style, val, value,
+};
 type Point = [f64; 3];
 struct Face {
     points: Vec<Point>,
@@ -851,6 +855,7 @@ pub(super) fn legend(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pptx::read::package::parse;
 
     fn camera(view: &str, width: f64, height: f64, pie: bool) -> Camera {
         let xml = format!(

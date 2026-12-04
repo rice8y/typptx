@@ -1,5 +1,5 @@
 use super::{Writer, brush, number, stroke};
-use crate::ir::*;
+use crate::ir::Table;
 use anyhow::Result;
 
 impl Writer {

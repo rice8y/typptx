@@ -1,5 +1,8 @@
 //! Combine evaluated overlays without changing any step's geometry or order.
-use crate::ir::*;
+use crate::ir::{
+    Animation, AnimationStep, Brush, Element, LinkTarget, PathCommand, Presentation, Rect, Slide,
+    VectorShape,
+};
 use anyhow::{Result, ensure};
 use std::ops::Range;
 
@@ -206,6 +209,7 @@ fn background_shape(slide: &Slide) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::SlideLink;
 
     fn deck(elements: Vec<Vec<Element>>) -> Presentation {
         Presentation {

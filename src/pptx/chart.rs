@@ -1,18 +1,11 @@
 //! Write native charts and their dependency graph without flattening their data.
-pub(crate) mod data;
 
-use super::*;
+use super::{Chart, ChartSource, Media, PresentationDocument, Result, SdkPart, a, drawing, p};
 use anyhow::Context;
 use ooxmlsdk::parts::extended_part::ExtendedPart;
 use std::collections::BTreeMap;
 
-pub(crate) fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
+pub(crate) mod data;
 
 /// Rebuild the vector display from the same native data used for PPTX export.
 pub(crate) fn refreshed(chart: &Chart) -> Result<Chart> {

@@ -1,6 +1,6 @@
 //! Pair bibliography labels and entries on a shared native baseline.
 use crate::compiler::capture::{Capture, Kind};
-use crate::ir::*;
+use crate::ir::{Rect, TextBlock};
 use crate::lower::text::{paragraph, push_run, text_clip, validate_text_leaves};
 use anyhow::{Result, anyhow, ensure};
 use typst::layout::FrameItem;

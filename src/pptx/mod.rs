@@ -1,5 +1,20 @@
 //! Map the portable presentation model to OOXML through ooxmlsdk.
 //! The SDK owns serialization, package parts, relationships and validation.
+pub use package::write;
+pub use read::read;
+
+use crate::ir::{
+    Brush, Bullet, Chart, ChartSource, Effect, Element, LinkTarget, MathBreakTarget, MathExpr,
+    MathJustification, MathSettings, MathSize, MathStyle, Paragraph, PathCommand, Rect, Run,
+    Stroke, Table, TextBlock, VectorShape,
+};
+use anyhow::{Result, ensure};
+use ooxmlsdk::{
+    parts::{presentation_document::PresentationDocument, slide_part::SlidePart},
+    schemas::{a, p},
+    sdk::{SdkPart, SdkType},
+};
+
 mod animation;
 pub(crate) mod chart;
 mod defaults;
@@ -10,16 +25,7 @@ mod package;
 mod read;
 mod table;
 mod text;
-pub use package::write;
-pub use read::read;
-
-use crate::ir::*;
-use anyhow::{Result, ensure};
-use ooxmlsdk::{
-    parts::{presentation_document::PresentationDocument, slide_part::SlidePart},
-    schemas::{a, p},
-    sdk::{SdkPart, SdkType},
-};
+mod xml;
 
 #[derive(Default)]
 struct Media {

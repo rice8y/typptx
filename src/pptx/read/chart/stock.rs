@@ -1,6 +1,9 @@
 //! Stock decorations use the first/last series for bodies and all series for
 //! high/low lines. Missing cached points are zero, as in native Office charts.
-use super::*;
+use super::{
+    Brush, Context, Element, Node, Rect, Result, Series, Stroke, axis, chart_percent, child,
+    children, clip_segment, geometry, line_style, number, polyline, rectangle, value,
+};
 
 fn black_line() -> Stroke {
     let mut line = line_style(

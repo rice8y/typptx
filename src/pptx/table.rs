@@ -1,6 +1,8 @@
 //! Native table cells, merges, text and borders.
-use super::drawing::*;
-use super::*;
+use super::drawing::{
+    coordinate, coordinate32, enumeration, gradient, outline, properties, solid, transform,
+};
+use super::{Brush, Relationships, Table, a, emu, p, text};
 macro_rules! border {
     ($s:expr,$ty:ident,$f1:ident,$e1:ident,$f2:ident,$e2:ident,$f3:ident,$e3:ident) => {{
         let o = outline($s);

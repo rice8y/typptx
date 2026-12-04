@@ -1,4 +1,4 @@
-use super::*;
+use super::{Context, Node, TextStyle, child, number};
 use unicode_script::{Script, UnicodeScript};
 
 fn slot(character: char, script: Script) -> &'static str {

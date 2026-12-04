@@ -1,4 +1,7 @@
-use super::{Context, package::*};
+use super::{
+    Context,
+    package::{child, children, descendant, supported_element},
+};
 use crate::ir::{Animation, AnimationStep};
 use anyhow::{Context as _, Result, ensure};
 use roxmltree::Node;

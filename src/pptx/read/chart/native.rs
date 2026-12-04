@@ -156,7 +156,10 @@ fn preserve_color_map(ctx: &Context<'_>, xml: &str) -> Result<String> {
     ] {
         let value = ctx.theme.map.get(key).map_or(default, String::as_str);
         different |= value != default;
-        attrs.push_str(&format!(" {key}=\"{}\"", crate::pptx::chart::escape(value)));
+        attrs.push_str(&format!(
+            " {key}=\"{}\"",
+            crate::pptx::xml::escape_attribute(value)
+        ));
     }
     if !different {
         return Ok(xml.into());
@@ -178,5 +181,5 @@ fn preserve_color_map(ctx: &Context<'_>, xml: &str) -> Result<String> {
             .start
     };
     let element = format!("<clrMapOvr xmlns=\"{ns}\"{attrs}/>");
-    crate::pptx::chart::data::apply(xml, vec![(offset..offset, element)])
+    crate::pptx::xml::apply_edits(xml, vec![(offset..offset, element)])
 }

@@ -1,6 +1,6 @@
 //! Import DrawingML line decorations as editable vector paths.
 use super::package::child;
-use crate::ir::*;
+use crate::ir::{Element, PathCommand, Rect, Stroke, VectorShape};
 use anyhow::{Result, bail};
 use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Point, Shape, Vec2};
 use roxmltree::Node;

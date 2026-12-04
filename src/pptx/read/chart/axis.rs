@@ -1,4 +1,7 @@
-use super::{child, nice_step, number, val, value};
+use super::{
+    Context, Element, Rect, TextStyle, child, grid_stroke, label, nice_step, number, numeric,
+    polyline, shape_stroke, text_style, val, value,
+};
 use anyhow::{Result, ensure};
 use roxmltree::Node;
 
@@ -144,4 +147,62 @@ impl Scale {
             value
         })
     }
+}
+
+pub(super) fn draw_x_axis(
+    ctx: &mut Context<'_>,
+    out: &mut Vec<Element>,
+    node: Node<'_, '_>,
+    scale: &Scale,
+    area: Rect,
+    base: &TextStyle,
+) -> Result<()> {
+    let style = text_style(ctx, node, base)?;
+    let grid = grid_stroke(ctx, node);
+    for &v in &scale.ticks {
+        let x = area.x + scale.fraction(v) * area.width;
+        if let Some(stroke) = &grid {
+            polyline(
+                out,
+                vec![[x, area.y], [x, area.bottom()]],
+                None,
+                Some(stroke.clone()),
+                false,
+            );
+        }
+        if val(node, "tickLblPos", "nextTo") != "none" {
+            label(
+                out,
+                &ctx.source,
+                Rect {
+                    x: x - 25.,
+                    y: if val(node, "axPos", "b") == "t" {
+                        area.y - 22.
+                    } else {
+                        area.bottom() + 4.
+                    },
+                    width: 50.,
+                    height: 18.,
+                },
+                &numeric(v, false),
+                &style,
+                "ctr",
+            );
+        }
+    }
+    if let Some(stroke) = shape_stroke(ctx, node) {
+        let y = if val(node, "axPos", "b") == "t" {
+            area.y
+        } else {
+            area.bottom()
+        };
+        polyline(
+            out,
+            vec![[area.x, y], [area.right(), y]],
+            None,
+            Some(stroke),
+            false,
+        );
+    }
+    Ok(())
 }

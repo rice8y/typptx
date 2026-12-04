@@ -3,7 +3,6 @@
 //! Paragraph tags alone only materialize fields owned by `par`; alignment is
 //! owned by `align`. Capture it at Typst's realization boundary, using the same
 //! style chain that the layouter sees. This avoids coordinate-based guesses.
-mod table;
 
 use std::sync::LazyLock;
 use typst::diag::SourceResult;
@@ -16,6 +15,8 @@ use typst::model::ParElem;
 use typst::routines::{Arenas, FragmentKind, Pair, RealizationKind, Routines};
 use typst::text::{LinebreakElem, SmartQuoteElem, SpaceElem, SubElem, SuperElem, TextElem};
 use typst::{Library, LibraryExt};
+
+mod table;
 
 static BASE: LazyLock<Library> = LazyLock::new(Library::default);
 pub static ROUTINES: LazyLock<Routines> = LazyLock::new(|| {

@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Context, Element, Node, ObjectGroup, Rect, Result, TextStyle, cache, child, children, flag,
+    label, supported_element, text_style, val,
+};
 
 pub(super) const C15: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
 
@@ -42,7 +45,7 @@ pub(super) fn blanks<'a>(chart: Node<'a, 'a>, kind: Node<'a, 'a>) -> &'a str {
 }
 
 pub(super) fn xstring(value: &str) -> String {
-    crate::pptx::chart::data::decode(value)
+    crate::pptx::xml::decode_xstring(value)
 }
 
 pub(super) fn text(node: Node<'_, '_>) -> Result<Option<String>> {

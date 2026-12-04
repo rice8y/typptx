@@ -1,12 +1,8 @@
 //! Build native text blocks from captured paragraphs and display-list fragments.
-mod metrics;
-mod paragraph;
-mod shapes;
-mod shaping;
 
 use crate::compiler::capture::{Capture, Kind, Leaf};
 use crate::compiler::diagnostics::{self, Origin};
-use crate::ir::*;
+use crate::ir::{Rect, Run, TextBlock};
 use crate::lower::structure::boolean;
 use crate::lower::text::metrics::{code_font_scale, is_raw_block};
 use anyhow::{Result, anyhow, bail, ensure};
@@ -14,6 +10,11 @@ pub(super) use metrics::{script_metrics, single_line_spacing};
 pub(super) use paragraph::{paragraph, push_run};
 pub(super) use shapes::with_shapes;
 use typst::layout::FrameItem;
+
+mod metrics;
+mod paragraph;
+mod shapes;
+mod shaping;
 
 fn is_outline_entry(capture: &Capture, page: usize, ids: &[usize]) -> bool {
     ids.first().is_some_and(|&id| {

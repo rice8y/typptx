@@ -1,4 +1,4 @@
-use super::package::*;
+use super::package::{child, children};
 use anyhow::{Result, ensure};
 use roxmltree::Node;
 

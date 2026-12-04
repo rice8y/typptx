@@ -1,7 +1,7 @@
 //! Dispatch semantic blocks and preserve their source ownership and transforms.
 use crate::compiler::capture::{Capture, Kind, Node};
 use crate::compiler::diagnostics::{self, Origin};
-use crate::ir::*;
+use crate::ir::Element;
 use crate::lower::Options;
 use crate::lower::bibliography::bibliography;
 use crate::lower::lists::list;

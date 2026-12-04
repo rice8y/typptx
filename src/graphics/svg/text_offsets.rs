@@ -1,5 +1,5 @@
 //! Preserve source clusters while mapping SVG shifts to paragraph run properties.
-use super::*;
+use super::{Result, anyhow, ensure};
 use std::ops::Range;
 use typst::text::FontInstance;
 use unicode_script::{Script, UnicodeScript};

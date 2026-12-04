@@ -1,7 +1,7 @@
 //! Assemble styled runs and source line metrics into native paragraphs.
 use crate::compiler::capture::{Capture, Kind};
 use crate::graphics::rgba;
-use crate::ir::*;
+use crate::ir::{Brush, Paragraph, ParagraphLine, Run, TextStyle};
 use crate::lower::text::metrics::{is_raw_block, script_metrics};
 use crate::lower::text::validate_text_leaves;
 use anyhow::{Result, ensure};

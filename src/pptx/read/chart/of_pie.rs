@@ -1,6 +1,10 @@
 //! Pie-of-pie and bar-of-pie retain the original point indices. The aggregate
 //! sector exists only in the primary drawing, never in the legend or data.
-use super::*;
+use super::{
+    Brush, Context, Element, Node, Rect, Result, Series, TextStyle, chart_percent, child, children,
+    data_label, default_grid_stroke, draw_pie, ensure, flag, label, line_style, numeric,
+    point_fill, polyline, rectangle, shape_stroke, val, value,
+};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 pub(super) fn draw(

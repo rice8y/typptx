@@ -1,6 +1,6 @@
 use super::{Writer, base_style, flow_style, number, quote};
 use crate::{
-    ir::*,
+    ir::{Bullet, Paragraph, Run, TextStyle},
     typst_source::{color, stroke, text},
 };
 use anyhow::Result;

@@ -1,10 +1,7 @@
 //! Build editable tables from resolved tracks, cell content, and borders.
-mod borders;
-mod cells;
-mod layout;
 use crate::compiler::capture::{Capture, Kind};
 use crate::graphics::rgba;
-use crate::ir::*;
+use crate::ir::{Brush, Element, Rect, Table, TableCell};
 use crate::lower::Options;
 use crate::lower::lists::{list_in_region, owner_list};
 use crate::lower::table::cells::{cell_font_metrics, cell_text_edges, container};
@@ -14,6 +11,10 @@ use std::collections::{BTreeMap, HashSet};
 use typst::foundations::{Smart, Value};
 use typst::layout::{Abs, Alignment, FrameItem, Length, Rel, Sides, VAlignment};
 use typst::visualize::Paint;
+
+mod borders;
+mod cells;
+mod layout;
 
 pub(super) fn table(
     capture: &Capture,

@@ -1,7 +1,6 @@
 //! Preserve list hierarchy, labels, numbering, and paragraph spacing.
-mod rich;
 use crate::compiler::capture::{Capture, Kind};
-use crate::ir::*;
+use crate::ir::{Brush, Bullet, Element, Rect, TextBlock};
 use crate::lower::structure::{boolean, integer, string};
 use crate::lower::text::{paragraph, single_line_spacing, text_clip, validate_text_leaves};
 use anyhow::{Result, anyhow, ensure};
@@ -10,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 use typst::foundations::{StyleChain, StyledElem, Value};
 use typst::layout::FrameItem;
 use typst::text::TextElem;
+
+mod rich;
 
 pub(super) fn list(
     capture: &Capture,

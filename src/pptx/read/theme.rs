@@ -1,4 +1,7 @@
-use super::package::*;
+use super::package::{
+    Package, Relationships, child, children, descendant, number, parse, percent, related,
+    supported_element,
+};
 use crate::ir::{Brush, Stroke};
 use roxmltree::Node;
 use std::collections::BTreeMap;
@@ -57,7 +60,7 @@ impl Default for Theme {
 
 impl Theme {
     pub fn chart_override(&self, package: &Package) -> anyhow::Result<(String, Relationships)> {
-        let escape = crate::pptx::chart::escape;
+        let escape = crate::pptx::xml::escape_attribute;
         let doc = (!self.xml.is_empty())
             .then(|| parse(&self.xml))
             .transpose()?;

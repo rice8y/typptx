@@ -2,7 +2,7 @@
 use crate::{
     compiler::capture::{Capture, Leaf},
     geometry::paths,
-    ir::*,
+    ir::{Brush, Element, LinkTarget, SlideLink},
 };
 use typst::layout::FrameItem;
 

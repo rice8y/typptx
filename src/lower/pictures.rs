@@ -1,6 +1,6 @@
 //! Place imported images, PDF pages, inline objects, and explicit fallbacks.
 use crate::compiler::capture::{Capture, Kind, Leaf};
-use crate::ir::*;
+use crate::ir::{Element, Rect};
 use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
 use typst::layout::FrameItem;

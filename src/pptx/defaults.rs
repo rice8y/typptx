@@ -1,6 +1,6 @@
 //! Minimal masters and theme for presentations whose styles are explicit.
-use super::drawing::*;
-use super::*;
+use super::drawing::{enumeration, properties, shape_properties, solid, transform};
+use super::{Rect, a, namespaces, p};
 pub(super) fn shape_tree() -> p::ShapeTree {
     p::ShapeTree {
         non_visual_group_shape_properties: Box::new(p::NonVisualGroupShapeProperties {

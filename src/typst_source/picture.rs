@@ -1,4 +1,4 @@
-use super::*;
+use super::{PathCommand, Rect, Result, number};
 use base64::Engine as _;
 
 pub(super) fn rectangle(commands: &[PathCommand]) -> Option<[f64; 4]> {

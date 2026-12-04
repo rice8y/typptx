@@ -1,7 +1,7 @@
 //! Share semantic page decorations without moving repeated body content or
 //! changing paint order. Slide elements stay complete in the portable model.
 use super::{Media, Relationships, defaults, drawing, element_node, namespaces};
-use crate::ir::*;
+use crate::ir::{Animation, Effect, Element, Presentation, Rect};
 use anyhow::{Result, ensure};
 use ooxmlsdk::{
     parts::{

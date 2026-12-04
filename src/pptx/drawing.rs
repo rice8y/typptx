@@ -1,5 +1,5 @@
 //! DrawingML primitives expressed with SDK schema types.
-use super::*;
+use super::{Brush, Effect, PathCommand, Rect, Stroke, VectorShape, a, emu, p};
 use ooxmlsdk::{
     sdk::SdkEnum,
     units::{Coordinate32Value, CoordinateValue, DrawingmlPercentageValue},

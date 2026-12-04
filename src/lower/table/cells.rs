@@ -1,7 +1,7 @@
 //! Lower rich cell bodies and resolve cell-specific font metrics.
 use crate::compiler::capture::{Capture, Kind, Leaf};
 use crate::compiler::diagnostics::{self, Origin};
-use crate::ir::*;
+use crate::ir::Element;
 use crate::lower::Options;
 use crate::lower::pictures::native_image;
 use crate::lower::structure::structure;

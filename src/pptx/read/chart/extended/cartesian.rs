@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    BTreeMap, Brush, Context, Data, Element, Node, Rect, Result, TextStyle, attr, axis, boolean,
+    child, children, data_label, default_grid_stroke, ensure, geometry, label, line_style, number,
+    numeric, palette, polyline, rectangle, shape_stroke, string, text_style,
+};
 
 #[derive(Clone)]
 struct Bar {

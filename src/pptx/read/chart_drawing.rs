@@ -1,6 +1,9 @@
 //! Shapes drawn on top of a chart (ECMA-376 21.2.2.220 and 21.3).
-use super::{Context, package::*};
-use crate::ir::*;
+use super::{
+    Context,
+    package::{Relationships, boolean, child, parse, rel_id, scalar},
+};
+use crate::ir::{Element, Rect};
 use anyhow::{Context as _, Result, ensure};
 use roxmltree::Node;
 

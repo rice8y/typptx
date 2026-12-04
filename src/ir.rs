@@ -1,6 +1,4 @@
 //! Portable presentation model. All geometry uses typographic points (1/72 inch).
-mod chart;
-mod math;
 
 pub use chart::{Chart, ChartData, ChartPart, ChartRelationship, ChartSource, ChartValues};
 
@@ -9,6 +7,9 @@ pub use math::{
     MathStyle, MathSubtractionBreak,
 };
 use serde::{Deserialize, Serialize};
+
+mod chart;
+mod math;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 pub struct Rect {

@@ -1,5 +1,11 @@
-use super::{Context, math, package::*};
-use crate::ir::*;
+use super::{
+    Context, math,
+    package::{
+        boolean, child, children, coordinate, descendant, measure, number, percent,
+        supported_element,
+    },
+};
+use crate::ir::{Brush, Bullet, Paragraph, Rect, Run, TextBlock, TextStyle};
 use anyhow::{Result, ensure};
 use roxmltree::Node;
 

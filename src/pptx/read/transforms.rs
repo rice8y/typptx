@@ -1,6 +1,6 @@
 //! DrawingML resizes frames before laying out text. The shared IR instead uses
 //! affine groups, so resolve group sizes here without scaling font metrics.
-use crate::ir::*;
+use crate::ir::{Element, ObjectGroup, PathCommand, Rect};
 
 pub(super) fn group(mut group: ObjectGroup) -> ObjectGroup {
     let from = group.content_bounds;

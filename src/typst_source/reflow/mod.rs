@@ -1,11 +1,12 @@
 //! Reconstruct editable flow layout without reproducing PowerPoint's line layout.
-mod layout;
-mod text;
 
 use super::{Writer, brush, color, link, number, quote};
-use crate::ir::*;
+use crate::ir::{Element, Paragraph, Presentation, Slide, TextStyle};
 use anyhow::Result;
 use layout::Node;
+
+mod layout;
+mod text;
 
 pub(super) struct Theme {
     font: String,

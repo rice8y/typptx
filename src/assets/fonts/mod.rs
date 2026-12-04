@@ -1,11 +1,15 @@
 //! Whole-font EOT embedding, as required by PowerPoint's font parts.
 //! https://www.w3.org/submissions/EOT/#Version02
-use crate::{compiler::capture::Capture, ir::*};
+use crate::{
+    compiler::capture::Capture,
+    ir::{Bullet, Element, EmbeddedFont, Presentation},
+};
 use std::collections::{BTreeMap, HashSet};
 use typst::{
     layout::FrameItem,
     text::{FontInstance, FontStyle},
 };
+
 mod harfbuzz;
 mod instance;
 

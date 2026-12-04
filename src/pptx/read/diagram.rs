@@ -1,8 +1,12 @@
 //! Import the last saved SmartArt drawing as editable shapes and text.
 //! The layout algorithm is not executed. Text font references are resolved
 //! through the data model and layout, as required by MS-ODRAWXML 1.3.4.
-use super::{Context, geometry, inheritance, package::*, transforms};
-use crate::ir::*;
+use super::{
+    Context, geometry, inheritance,
+    package::{parse, rel_id, supported_element},
+    transforms,
+};
+use crate::ir::{Element, ObjectGroup, Rect};
 use anyhow::{Context as _, Result, ensure};
 use roxmltree::Node;
 

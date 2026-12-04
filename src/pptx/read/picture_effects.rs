@@ -1,4 +1,7 @@
-use super::{Context, package::*};
+use super::{
+    Context,
+    package::{boolean, child, percent, supported_element},
+};
 use anyhow::{Result, ensure};
 use image::{ImageEncoder, Pixel};
 use roxmltree::Node;

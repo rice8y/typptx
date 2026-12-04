@@ -1,5 +1,5 @@
 //! Conservative reconstruction: whitespace separates prose; overlaps retain a canvas.
-use crate::ir::*;
+use crate::ir::{Element, Rect, Slide, TextBlock};
 
 #[derive(Debug)]
 pub(super) enum Node {

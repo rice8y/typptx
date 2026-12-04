@@ -2,7 +2,7 @@
 //! radius/tiling bugs and preserves alpha without rasterizing the object.
 use crate::{
     geometry::paths::{self, Contours},
-    ir::*,
+    ir::{Brush, Element, PathCommand, Rect, VectorShape},
 };
 use std::f64::consts::{PI, TAU};
 use usvg::tiny_skia_path as tiny;

@@ -1,6 +1,6 @@
 //! Assemble package parts, slide masters, fonts, notes, and document properties.
 use super::{Media, Relationships, defaults, drawing, element_node, emu, masters, namespaces};
-use crate::ir::*;
+use crate::ir::{Element, Presentation};
 use anyhow::{Context, Result, ensure};
 use ooxmlsdk::{
     parts::{

@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BTreeMap, Brush, Context, Data, Element, Rect, Result, TextStyle, child, ensure, label,
+    line_style, palette, polyline, rectangle,
+};
 
 #[derive(Default)]
 struct Branch {

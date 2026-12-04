@@ -1,6 +1,9 @@
 //! Structured Office Math. SDK types enforce element ordering and choices.
 use super::drawing::enumeration;
-use super::*;
+use super::{
+    Brush, MathBreakTarget, MathExpr, MathJustification, MathSettings, MathSize, MathStyle, Result,
+    Run, a, centipt, p,
+};
 use ooxmlsdk::schemas::m;
 type Node = m::OfficeMathChoice;
 

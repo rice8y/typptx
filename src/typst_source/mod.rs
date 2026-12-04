@@ -1,4 +1,10 @@
 //! Emit editable Typst source, a presentation theme, and original media assets.
+
+use crate::ir::{
+    Brush, Chart, Element, LinkTarget, PathCommand, Presentation, Rect, Stroke, VectorShape,
+};
+use anyhow::{Result, ensure};
+
 mod chart;
 mod math;
 mod picture;
@@ -6,9 +12,6 @@ mod reflow;
 mod table;
 mod text;
 mod touying;
-
-use crate::ir::*;
-use anyhow::{Result, ensure};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum SlidePackage {

@@ -1,14 +1,18 @@
 //! Convert the compiler's vector primitives directly to editable DrawingML.
-pub(crate) mod gradients;
-pub(crate) mod svg;
-pub(crate) mod tiling;
 
-use crate::{compiler::capture::Leaf, ir::*};
+use crate::{
+    compiler::capture::Leaf,
+    ir::{Brush, Element, PathCommand, Rect, Stroke, VectorShape},
+};
 use anyhow::{Result, bail, ensure};
 use typst::{
     layout::Point,
     visualize::{Color, CurveItem, Geometry, Gradient, LineCap, LineJoin, Paint},
 };
+
+pub(crate) mod gradients;
+pub(crate) mod svg;
+pub(crate) mod tiling;
 
 pub fn brush(paint: &Paint) -> Result<Brush> {
     Ok(match paint {

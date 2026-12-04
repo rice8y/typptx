@@ -1,14 +1,15 @@
 //! SVG is lowered from usvg's resolved tree into native shapes, text and pictures.
+use crate::{
+    geometry::paths::{self, Contours},
+    ir::{Brush, Effect, Element, Paragraph, Rect, Run, Stroke, TextBlock, TextStyle},
+};
+use anyhow::{Result, anyhow, bail, ensure};
+use usvg::tiny_skia_path::{self as tiny, Transform};
+
 mod effects;
 mod paint;
 mod text;
 mod text_offsets;
-use crate::{
-    geometry::paths::{self, Contours},
-    ir::*,
-};
-use anyhow::{Result, anyhow, bail, ensure};
-use usvg::tiny_skia_path::{self as tiny, Transform};
 
 pub fn convert(tree: &usvg::Tree, bounds: Rect, dpi: Option<u32>) -> Result<Vec<Element>> {
     let viewport = vec![vec![
