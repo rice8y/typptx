@@ -12,6 +12,7 @@ pub(super) fn understood(namespace: &str) -> bool {
         "http://schemas.openxmlformats.org/presentationml/2006/main"
             | "http://schemas.openxmlformats.org/drawingml/2006/main"
             | "http://schemas.openxmlformats.org/drawingml/2006/chart"
+            | "http://schemas.microsoft.com/office/drawing/2014/chartex"
             | "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing"
             | "http://schemas.openxmlformats.org/officeDocument/2006/math"
             | "http://schemas.openxmlformats.org/officeDocument/2006/relationships"

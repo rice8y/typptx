@@ -1,4 +1,5 @@
 //! Emit editable Typst source, a presentation theme, and original media assets.
+mod chart;
 mod math;
 mod picture;
 mod reflow;
@@ -336,6 +337,7 @@ impl Writer {
             Element::Text(block) => self.text_block(block)?,
             Element::Shape(shape) => curve(shape),
             Element::Table(table) => self.table(table)?,
+            Element::Chart(chart) => self.chart(chart)?,
             Element::Picture {
                 bounds,
                 clip,

@@ -202,10 +202,10 @@ fn flat_label_switch_preserves_complete_category_names_and_boolean_default() {
     let source = xml(&categories(&[LEAVES, PARENTS]));
     let absent = read(&source);
     let disabled = read(&source.replace("</c:catAx>", "<c:noMultiLvlLbl val=\"0\"/></c:catAx>"));
-    assert_eq!(absent.slides[0].elements, disabled.slides[0].elements);
+    assert_eq!(preview_elements(&absent), preview_elements(&disabled));
     let enabled = read(&source.replace("</c:catAx>", "<c:noMultiLvlLbl val=\"1\"/></c:catAx>"));
     let implied = read(&source.replace("</c:catAx>", "<c:noMultiLvlLbl/></c:catAx>"));
-    assert_eq!(enabled.slides[0].elements, implied.slides[0].elements);
+    assert_eq!(preview_elements(&enabled), preview_elements(&implied));
     supported(&enabled);
     assert_eq!(labels(&enabled).len(), 6);
     bounds(&enabled, "North Jan");
@@ -407,7 +407,7 @@ fn numeric_xy_categories_use_leaf_values_without_parsing_parent_names() {
     let expected = read(&source.replace(&hierarchy, &plain));
     supported(&p);
     supported(&expected);
-    assert_eq!(p.slides[0].elements, expected.slides[0].elements);
+    assert_eq!(preview_elements(&p), preview_elements(&expected));
 }
 
 #[test]
@@ -418,7 +418,7 @@ fn date_axis_with_text_hierarchy_retains_category_spacing() {
         "<c:numFmt formatCode=\"yyyy-mm-dd\" sourceLinked=\"0\"/><c:tickLblPos",
     ));
     supported(&p);
-    assert_eq!(p.slides[0].elements, read(&source).slides[0].elements);
+    assert_eq!(preview_elements(&p), preview_elements(&read(&source)));
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn unsorted_cache_indices_preserve_the_original_category_order() {
     leaves.reverse();
     let p = read(&xml(&categories(&[&leaves, &[(3, "South"), (0, "North")]])));
     supported(&p);
-    assert_eq!(p.slides[0].elements, original.slides[0].elements);
+    assert_eq!(preview_elements(&p), preview_elements(&original));
 }
 
 #[test]

@@ -262,13 +262,22 @@ fn stock_drop_lines_and_explicit_series_lines_are_retained() {
 }
 
 #[test]
-fn stock_defaults_keep_markers_and_diagnose_unimplemented_smoothing() {
+fn stock_defaults_keep_markers_and_editable_smoothed_lines() {
     let s = ohlc()
         .replace("<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>", "")
         .replace("<c:marker><c:symbol val=\"none\"/></c:marker>", "");
     let p = pptx::read(&deck(&s, "", &axes(), "")).unwrap();
-    assert!(p.diagnostics.iter().any(|d| d.message.contains("Smoothed")));
-    assert_eq!(marks(&p).len(), 15); // Three diamonds/squares/triangles and six X strokes.
+    assert!(p.diagnostics.iter().all(|d| d.code == "pptx_chart_layout"));
+    let curves = marks(&p)
+        .into_iter()
+        .filter(|s| {
+            s.commands
+                .iter()
+                .any(|c| matches!(c, PathCommand::Cubic(..)))
+        })
+        .count();
+    assert_eq!(curves, 8);
+    assert_eq!(marks(&p).len() - curves, 15); // Three diamonds/squares/triangles and six X strokes.
     assert_eq!(body(&p).len(), 9);
 }
 

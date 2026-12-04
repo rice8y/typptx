@@ -82,7 +82,10 @@ fn chart_percent_forms_match_integer_percent_forms() {
                 "<c:{kind}>{}<c:{setting} val=\"{value}{suffix}\"/></c:{kind}>",
                 chart_series(&[2., 5.])
             );
-            serde_json::to_value(pptx::read(&chart_fixture(&chart)).unwrap()).unwrap()
+            serde_json::to_value(preview_elements(
+                &pptx::read(&chart_fixture(&chart)).unwrap(),
+            ))
+            .unwrap()
         };
         assert_eq!(import(""), import("%"), "{kind} {setting}={value}");
     }

@@ -1,6 +1,7 @@
 //! Map the portable presentation model to OOXML through ooxmlsdk.
 //! The SDK owns serialization, package parts, relationships and validation.
 mod animation;
+pub(crate) mod chart;
 mod defaults;
 mod drawing;
 mod masters;
@@ -21,9 +22,11 @@ use ooxmlsdk::{
 };
 
 #[derive(Default)]
-struct Media(
-    std::collections::HashMap<(&'static str, u64), Vec<ooxmlsdk::parts::image_part::ImagePart>>,
-);
+struct Media {
+    images:
+        std::collections::HashMap<(&'static str, u64), Vec<ooxmlsdk::parts::image_part::ImagePart>>,
+    charts: Vec<(ooxmlsdk::parts::extended_part::ExtendedPart, Vec<u8>)>,
+}
 
 impl Media {
     fn add<P: SdkPart>(
@@ -41,7 +44,10 @@ impl Media {
         };
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hash);
-        let candidates = self.0.entry((content_type, hash.finish())).or_default();
+        let candidates = self
+            .images
+            .entry((content_type, hash.finish()))
+            .or_default();
         for image in candidates.iter() {
             // Compare bytes as well so a hash collision never substitutes an asset.
             if image.try_data(doc)? == Some(bytes) {
@@ -387,6 +393,7 @@ fn element_node<P: SdkPart>(
         }
         Element::Text(block) => textbox(block, id, rels),
         Element::Table(table) => table_element(table, id, rels),
+        Element::Chart(chart) => chart::write(chart, id, doc, slide_part, media),
         Element::Shape(shape) => Ok(p::ShapeTreeChoice::Shape(Box::new(drawing::vector(
             shape, id,
         )))),

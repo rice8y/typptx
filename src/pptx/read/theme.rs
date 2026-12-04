@@ -56,6 +56,82 @@ impl Default for Theme {
 }
 
 impl Theme {
+    pub fn chart_override(&self, package: &Package) -> anyhow::Result<(String, Relationships)> {
+        let escape = crate::pptx::chart::escape;
+        let doc = (!self.xml.is_empty())
+            .then(|| parse(&self.xml))
+            .transpose()?;
+        let mut xml = String::from(
+            "<a:themeOverride xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"",
+        );
+        if let Some(doc) = &doc {
+            for ns in doc
+                .root_element()
+                .namespaces()
+                .filter(|n| n.name() != Some("a"))
+            {
+                xml.push_str(&format!(
+                    " xmlns{}=\"{}\"",
+                    ns.name().map_or(String::new(), |n| format!(":{n}")),
+                    escape(ns.uri())
+                ));
+            }
+        }
+        xml.push_str("><a:clrScheme name=\"Imported\">");
+        for key in [
+            "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
+            "accent6", "hlink", "folHlink",
+        ] {
+            if let Some(c) = self.colors.get(key) {
+                xml.push_str(&format!(
+                    "<a:{key}><a:srgbClr val=\"{:02X}{:02X}{:02X}\"/></a:{key}>",
+                    c[0], c[1], c[2]
+                ));
+            }
+        }
+        xml.push_str("</a:clrScheme><a:fontScheme name=\"Imported\">");
+        for (kind, latin, fonts) in [
+            ("majorFont", &self.major, &self.major_fonts),
+            ("minorFont", &self.minor, &self.minor_fonts),
+        ] {
+            xml.push_str(&format!(
+                "<a:{kind}><a:latin typeface=\"{}\"/>",
+                escape(latin)
+            ));
+            for key in ["ea", "cs"] {
+                xml.push_str(&format!(
+                    "<a:{key} typeface=\"{}\"/>",
+                    escape(fonts.get(key).map_or("", String::as_str))
+                ));
+            }
+            for (script, name) in fonts
+                .iter()
+                .filter(|(s, _)| !matches!(s.as_str(), "latin" | "ea" | "cs"))
+            {
+                xml.push_str(&format!(
+                    "<a:font script=\"{}\" typeface=\"{}\"/>",
+                    escape(script),
+                    escape(name)
+                ));
+            }
+            xml.push_str(&format!("</a:{kind}>"));
+        }
+        xml.push_str("</a:fontScheme>");
+        if let Some(fmt) = doc
+            .as_ref()
+            .and_then(|d| descendant(d.root_element(), "fmtScheme"))
+        {
+            xml.push_str(&self.xml[fmt.range()]);
+        }
+        xml.push_str("</a:themeOverride>");
+        let rels = if self.part.is_empty() {
+            Relationships::new()
+        } else {
+            package.relationships(&self.part)?
+        };
+        Ok((xml, rels))
+    }
+
     pub fn read(package: &Package, path: &str) -> anyhow::Result<Self> {
         let mut theme = Self::default();
         theme.overlay(package.xml(path)?, path)?;

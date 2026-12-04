@@ -23,6 +23,51 @@ use roxmltree::Node;
 use std::collections::{BTreeMap, BTreeSet};
 use theme::Theme;
 
+pub(super) fn update_chart_workbook(
+    bytes: &[u8],
+    old: &[ChartData],
+    new: &mut [ChartData],
+    date1904: bool,
+) -> Result<Vec<u8>> {
+    chart::update_workbook(bytes, old, new, date1904)
+}
+
+pub(super) fn chart_preview(source: &ChartSource, bounds: Rect) -> Result<Vec<Element>> {
+    let package = Package::from_chart(source)?;
+    let rels = package.relationships(&source.root)?;
+    let mut theme = Theme::default();
+    theme.apply_override(&package, &rels)?;
+    let mut diagnostics = Vec::new();
+    let indices = BTreeMap::new();
+    let mut ctx = Context {
+        package: &package,
+        rels,
+        theme,
+        indices: &indices,
+        table_styles: "",
+        parts: vec![],
+        page: 1,
+        slide_number: 1,
+        part: source.root.clone(),
+        source: source.root.clone(),
+        targets: BTreeMap::new(),
+        record_targets: false,
+        inherited_animation_parts: BTreeSet::new(),
+        diagnostics: &mut diagnostics,
+    };
+    let xml = package.xml(&source.root)?;
+    let xml = chart::complete_workbook(&mut ctx, &xml)?;
+    let doc = parse(&xml)?;
+    let result = chart::preview(&mut ctx, doc.root_element(), bounds)?;
+    ensure!(
+        diagnostics
+            .iter()
+            .all(|d| !d.code.starts_with("unsupported_")),
+        "unsupported native chart preview: {diagnostics:?}"
+    );
+    Ok(result)
+}
+
 /// Import an OOXML presentation without invoking Office or fetching linked media.
 /// Unsupported content is recorded in diagnostics; callers decide whether to stop.
 pub fn read(bytes: &[u8]) -> Result<Presentation> {
@@ -91,7 +136,7 @@ pub fn read(bytes: &[u8]) -> Result<Presentation> {
         .and_then(|doc| child(doc.root_element(), "showPr"))
         .is_none_or(|show| boolean(show, "showAnimation", true));
     let mut presentation = Presentation {
-        schema_version: 1,
+        schema_version: 23,
         slides: Vec::new(),
         diagnostics: Vec::new(),
         fonts: Vec::new(),

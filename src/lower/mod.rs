@@ -1,6 +1,7 @@
 //! Lower compiled Typst pages to the portable presentation model.
 mod animation;
 mod bibliography;
+mod chart;
 mod decorations;
 mod links;
 mod lists;
@@ -119,7 +120,7 @@ fn convert_document(
         .flat_map(|pages| std::iter::repeat_n(pages.start + 1, pages.len()))
         .collect();
     let mut output = Presentation {
-        schema_version: 22,
+        schema_version: 23,
         slides: Vec::new(),
         diagnostics: Vec::new(),
         fonts: Vec::new(),
@@ -130,6 +131,7 @@ fn convert_document(
         let mut used = vec![false; leaves.len()];
         let mut blocked = vec![None; leaves.len()];
         let mut native: BTreeMap<usize, (Vec<Element>, bool)> = BTreeMap::new();
+        chart::prepare(&capture, page_idx, &mut used, &mut native)?;
         // Outer structural blocks own their contents. Do not convert a failed
         // list/table into apparently editable fragments of its inner text.
         let priorities = [
@@ -464,6 +466,9 @@ fn convert_document(
                 ),
                 decorations::decoration(&font_capture, page_idx, &(start..i).collect::<Vec<_>>()),
             );
+        }
+        for (_, (elements, decoration)) in native {
+            decorations::append(&mut slide, elements, decoration);
         }
         slide.elements = slide
             .elements

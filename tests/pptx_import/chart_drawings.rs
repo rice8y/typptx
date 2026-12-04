@@ -121,7 +121,8 @@ fn chart_drawings_use_relative_and_absolute_anchors_and_keep_z_order() {
             height: 50.
         }
     );
-    let tail = &p.slides[0].elements[p.slides[0].elements.len() - 4..];
+    let preview = preview_elements(&p);
+    let tail = &preview[preview.len() - 4..];
     assert!(matches!(
         (&tail[0], &tail[1], &tail[2], &tail[3]),
         (
@@ -148,7 +149,7 @@ fn chart_anchors_override_shape_extents_but_keep_rotation_and_reflection() {
     ))
     .unwrap();
     only_chart_layout_warning(&p);
-    let Element::Group(g) = p.slides[0].elements.last().unwrap() else {
+    let Element::Group(g) = preview_elements(&p).last().copied().unwrap() else {
         panic!("expected rotated group")
     };
     assert_eq!(
@@ -232,7 +233,7 @@ fn chart_drawing_relationships_are_local_and_slide_context_is_restored() {
             .count(),
         2
     );
-    assert!(p.slides[0].elements.iter().any(|e| matches!(e,Element::Linked {target:LinkTarget::Url(url),..} if url=="https://example.com/annotation")));
+    assert!(preview_elements(&p).iter().any(|e| matches!(e,Element::Linked {target:LinkTarget::Url(url),..} if url=="https://example.com/annotation")));
 }
 
 #[test]
@@ -251,8 +252,8 @@ fn chart_drawing_empty_and_missing_controls_preserve_the_chart() {
     .unwrap();
     only_chart_layout_warning(&empty);
     assert_eq!(
-        serde_json::to_value(&empty.slides).unwrap(),
-        serde_json::to_value(&absent.slides).unwrap()
+        serde_json::to_value(preview_elements(&empty)).unwrap(),
+        serde_json::to_value(preview_elements(&absent)).unwrap()
     );
     let missing = pptx::read(&fixture(
         &frame(),
@@ -272,8 +273,8 @@ fn chart_drawing_empty_and_missing_controls_preserve_the_chart() {
             .any(|d| d.code == "unsupported_pptx_chart_drawing")
     );
     assert_eq!(
-        serde_json::to_value(&missing.slides).unwrap(),
-        serde_json::to_value(&absent.slides).unwrap()
+        serde_json::to_value(preview_elements(&missing)).unwrap(),
+        serde_json::to_value(preview_elements(&absent)).unwrap()
     );
 }
 
