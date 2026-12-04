@@ -51,6 +51,7 @@ pub(super) fn read_elements<'a>(
                     && occupies_template_slot(&layers)
                 {
                     ctx.template_slots += 1;
+                    ctx.has_template_picture |= node.tag_name().name() == "pic";
                 }
                 if let Some(link) = properties
                     .and_then(|p| child(p, "hlinkClick"))

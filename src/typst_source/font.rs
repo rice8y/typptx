@@ -1,4 +1,4 @@
-//! Translate Office face names that include both a width and a weight.
+//! Translate Office face names that encode a weight or a width and weight.
 //! Typst selects these variants through OpenType family, stretch and weight.
 use super::quote;
 
@@ -27,14 +27,14 @@ impl<'a> Face<'a> {
             "black" => "black",
             _ => return plain,
         };
-        let Some((family, width)) = width_name.rsplit_once(' ') else {
-            return plain;
-        };
-        let stretch = match width.to_ascii_lowercase().as_str() {
-            "condensed" => "75%",
-            "semicondensed" => "87.5%",
-            "semiexpanded" => "112.5%",
-            "expanded" => "125%",
+        let (family, width) = width_name.rsplit_once(' ').unwrap_or((width_name, ""));
+        let (family, stretch) = match width.to_ascii_lowercase().as_str() {
+            "condensed" => (family, Some("75%")),
+            "semicondensed" => (family, Some("87.5%")),
+            "semiexpanded" => (family, Some("112.5%")),
+            "expanded" => (family, Some("125%")),
+            // Office also uses weight-only face names such as Aptos Light.
+            _ if weight == "light" => (width_name, None),
             _ => return plain,
         };
         if family.is_empty() {
@@ -42,7 +42,7 @@ impl<'a> Face<'a> {
         }
         Self {
             family,
-            stretch: Some(stretch),
+            stretch,
             weight: if bold { "bold" } else { weight },
         }
     }
@@ -56,5 +56,31 @@ impl<'a> Face<'a> {
             args.push_str(&format!(", weight: {}", quote(self.weight)));
         }
         args
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Face;
+
+    #[test]
+    fn office_light_faces_keep_family_width_and_bold_override() {
+        for (name, bold, family, stretch, weight) in [
+            ("Aptos Light", false, "Aptos", None, "light"),
+            ("Aptos Display Light", true, "Aptos Display", None, "bold"),
+            (
+                "Roboto Condensed Light",
+                false,
+                "Roboto",
+                Some("75%"),
+                "light",
+            ),
+        ] {
+            let face = Face::new(name, bold);
+            assert_eq!(
+                (face.family, face.stretch, face.weight),
+                (family, stretch, weight)
+            );
+        }
     }
 }

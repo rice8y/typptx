@@ -450,6 +450,8 @@ fn number(value: f64) -> String {
 fn color(c: [u8; 4]) -> String {
     format!("rgb(\"#{:02x}{:02x}{:02x}{:02x}\")", c[0], c[1], c[2], c[3])
 }
+// Typst defaults to shape-relative gradients on drawings and parent-relative
+// gradients on text. Explicit self-relative gradients are invalid text fills.
 fn brush(value: &Brush) -> String {
     let stops = |s: &[(f64, [u8; 4])]| {
         let mut s = s.to_vec();
@@ -473,7 +475,7 @@ fn brush(value: &Brush) -> String {
     match value {
         Brush::Solid { color: c } => color(*c),
         Brush::Linear { stops: s, angle } => format!(
-            "gradient.linear({}, angle: {}deg, space: rgb, relative: \"self\")",
+            "gradient.linear({}, angle: {}deg, space: rgb)",
             stops(s),
             number(*angle)
         ),
@@ -485,7 +487,7 @@ fn brush(value: &Brush) -> String {
             inner_radius,
             ..
         } => format!(
-            "gradient.radial({}, center: ({}%, {}%), radius: {}%, focal-center: ({}%, {}%), focal-radius: {}%, space: rgb, relative: \"self\")",
+            "gradient.radial({}, center: ({}%, {}%), radius: {}%, focal-center: ({}%, {}%), focal-radius: {}%, space: rgb)",
             stops(s),
             number(center[0] * 100.),
             number(center[1] * 100.),
@@ -499,7 +501,7 @@ fn brush(value: &Brush) -> String {
             center,
             angle,
         } => format!(
-            "gradient.conic({}, center: ({}%, {}%), angle: {}deg, space: rgb, relative: \"self\")",
+            "gradient.conic({}, center: ({}%, {}%), angle: {}deg, space: rgb)",
             stops(s),
             number(center[0] * 100.),
             number(center[1] * 100.),
