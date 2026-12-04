@@ -41,27 +41,8 @@ pub(super) fn blanks<'a>(chart: Node<'a, 'a>, kind: Node<'a, 'a>) -> &'a str {
     }
 }
 
-// Decode once: _x005F_x0041_ represents the literal text _x0041_. Use UTF-16
-// units so adjacent escapes for a surrogate pair also produce one character.
 pub(super) fn xstring(value: &str) -> String {
-    let mut units = Vec::new();
-    let mut remaining = value;
-    while !remaining.is_empty() {
-        let bytes = remaining.as_bytes();
-        if bytes.len() >= 7
-            && bytes.starts_with(b"_x")
-            && bytes[6] == b'_'
-            && bytes[2..6].iter().all(u8::is_ascii_hexdigit)
-        {
-            units.push(u16::from_str_radix(&remaining[2..6], 16).unwrap());
-            remaining = &remaining[7..];
-        } else {
-            let c = remaining.chars().next().unwrap();
-            units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
-            remaining = &remaining[c.len_utf8()..];
-        }
-    }
-    String::from_utf16_lossy(&units)
+    crate::pptx::chart::data::decode(value)
 }
 
 pub(super) fn text(node: Node<'_, '_>) -> Result<Option<String>> {

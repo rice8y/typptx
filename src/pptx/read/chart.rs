@@ -12,9 +12,43 @@ mod category;
 mod content;
 mod date_axis;
 mod error_bars;
+mod extended;
+mod native;
+mod of_pie;
 mod picture_marker;
+mod spline;
 mod stock;
+mod three_d;
 mod trendline;
+mod workbook;
+pub(super) use workbook::update as update_workbook;
+
+pub(super) fn complete_workbook(ctx: &mut Context<'_>, xml: &str) -> Result<String> {
+    workbook::complete(ctx, xml, &ctx.rels.clone())
+}
+
+pub(super) fn preview(
+    ctx: &mut Context<'_>,
+    root: Node<'_, '_>,
+    bounds: Rect,
+) -> Result<Vec<Element>> {
+    ctx.theme.apply_map(child(root, "clrMapOvr"));
+    let mut elements = if root.tag_name().namespace() == Some(extended::NS) {
+        extended::read(ctx, root, bounds)?
+    } else {
+        read_chart(ctx, root, bounds)?
+    };
+    if let Some(reference) = child(root, "userShapes") {
+        elements.extend(super::chart_drawing::read(
+            ctx,
+            reference,
+            &ctx.rels.clone(),
+            bounds,
+            1,
+        )?);
+    }
+    Ok(elements)
+}
 
 struct Series<'a> {
     node: Node<'a, 'a>,
@@ -31,6 +65,7 @@ struct Series<'a> {
     trendlines: Vec<trendline::Trendline<'a>>,
     fill: Brush,
     stroke: Option<Stroke>,
+    smooth: bool,
 }
 
 pub(super) fn read(
@@ -43,29 +78,57 @@ pub(super) fn read(
     let id = rel_id(reference, "id").context("chart has no relationship ID")?;
     let rel = ctx.rels.get(id).context("chart relationship is missing")?;
     ensure!(
-        !rel.external && rel.is_type("chart"),
+        !rel.external
+            && (rel.is_type("chart")
+                || rel.kind == "http://schemas.microsoft.com/office/2014/relationships/chartEx"),
         "invalid chart relationship"
     );
     let chart_part = rel.target.clone();
+    let relationship_type = rel.kind.clone();
+    let original_xml = ctx.package.xml_text(&chart_part)?;
     let xml = ctx.package.xml(&chart_part)?;
     let chart_rels = ctx.package.relationships(&chart_part)?;
+    let xml = workbook::complete(ctx, &xml, &chart_rels)?;
     let doc = parse(&xml)?;
     let previous = ctx.theme.clone();
     // Image references inside a chart belong to the chart part, even if a
     // slide relationship happens to use the same ID.
     let previous_rels = std::mem::replace(&mut ctx.rels, chart_rels.clone());
-    let previous_part = std::mem::replace(&mut ctx.part, chart_part);
+    let previous_part = std::mem::replace(&mut ctx.part, chart_part.clone());
+    let diagnostics_start = ctx.diagnostics.len();
     let result = (|| {
         ctx.theme.apply_override(ctx.package, &chart_rels)?;
         let root = doc.root_element();
-        let mut elements = read_chart(ctx, root, bounds)?;
+        ctx.theme.apply_map(child(root, "clrMapOvr"));
+        let mut elements = if root.tag_name().namespace() == Some(extended::NS) {
+            extended::read(ctx, root, bounds)?
+        } else {
+            read_chart(ctx, root, bounds)?
+        };
         if let Some(reference) = child(root, "userShapes") {
             match super::chart_drawing::read(ctx, reference, &chart_rels, bounds, depth) {
                 Ok(drawing) => elements.extend(drawing),
                 Err(error) => ctx.issue("unsupported_pptx_chart_drawing", format!("{error:#}")),
             }
         }
-        Ok(elements)
+        // A caller using --skip-unsupported must still be able to export the
+        // supported preview. Keeping a broken native dependency would make
+        // preview regeneration fail again (or emit an invalid Office object).
+        if ctx.diagnostics[diagnostics_start..]
+            .iter()
+            .any(|d| d.code.starts_with("unsupported_"))
+        {
+            return Ok(elements);
+        }
+        let preserved = workbook::complete(ctx, &original_xml, &chart_rels)?;
+        Ok(vec![native::capture(
+            ctx,
+            &chart_part,
+            &relationship_type,
+            &preserved,
+            bounds,
+            elements,
+        )?])
     })();
     ctx.theme = previous;
     ctx.rels = previous_rels;
@@ -100,6 +163,13 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     | "scatterChart"
                     | "bubbleChart"
                     | "stockChart"
+                    | "ofPieChart"
+                    | "bar3DChart"
+                    | "line3DChart"
+                    | "area3DChart"
+                    | "pie3DChart"
+                    | "surfaceChart"
+                    | "surface3DChart"
             ),
             "unsupported chart type: {}",
             p.tag_name().name()
@@ -238,6 +308,14 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 trendlines: Vec::new(),
                 fill,
                 stroke,
+                smooth: (scatter
+                    && !bubbles
+                    && val(*p, "scatterStyle", "marker").starts_with("smooth"))
+                    || flag(
+                        n,
+                        "smooth",
+                        flag(*p, "smooth", p.tag_name().name() == "stockChart"),
+                    ),
             };
             s.trendlines = trendline::Trendline::read(ctx, &s, *p);
             series.push(s);
@@ -263,7 +341,10 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
     base.color = [89, 89, 89, 255];
     base = text_style(ctx, root, &base)?;
     let first_series = groups.iter().flat_map(|(_, s)| s).next().unwrap();
-    let pie = matches!(plots[0].tag_name().name(), "pieChart" | "doughnutChart");
+    let pie = matches!(
+        plots[0].tag_name().name(),
+        "pieChart" | "doughnutChart" | "ofPieChart" | "pie3DChart"
+    );
     let title = child(chart, "title");
     let title_text = title
         .map(|n| {
@@ -431,6 +512,22 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
         if series.is_empty() {
             continue;
         }
+        if matches!(
+            kind.tag_name().name(),
+            "bar3DChart"
+                | "line3DChart"
+                | "area3DChart"
+                | "pie3DChart"
+                | "surfaceChart"
+                | "surface3DChart"
+        ) {
+            three_d::draw(ctx, &mut out, chart, plot, *kind, series, area, &base)?;
+            continue;
+        }
+        if kind.tag_name().name() == "ofPieChart" {
+            of_pie::draw(ctx, &mut out, *kind, &series[0], area, &base)?;
+            continue;
+        }
         if matches!(kind.tag_name().name(), "pieChart" | "doughnutChart") {
             let count = if kind.tag_name().name() == "doughnutChart" {
                 series.len()
@@ -516,18 +613,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                 if *plot != *kind && !value_axis.is_some_and(|a| shares_axis(*plot, a)) {
                     continue;
                 }
-                ensure!(
-                    !matches!(
-                        val(*plot, "grouping", "standard"),
-                        "stacked" | "percentStacked"
-                    ) && plot.tag_name().name() != "radarChart",
-                    "stacked/radar logarithmic charts are unsupported"
-                );
-                let horizontal =
-                    plot.tag_name().name() == "barChart" && val(*plot, "barDir", "col") == "bar";
-                for series in series {
-                    values.extend(axis_data(series, false, horizontal, true)?);
-                }
+                values.extend(logarithmic_values(*plot, series)?);
             }
             low = values.iter().copied().fold(f64::INFINITY, f64::min);
             high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -569,15 +655,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             }
         };
         if radar {
-            draw_radar(
-                ctx,
-                &mut out,
-                *kind,
-                series,
-                area,
-                scale.high.max(1.),
-                &base,
-            )?;
+            draw_radar(ctx, &mut out, *kind, series, area, &scale, &base)?;
             continue;
         }
         if let Some(axis) = value_axis
@@ -787,15 +865,9 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             let mut points = Vec::new();
             let mut bottom = Vec::new();
             let style = val(*kind, "scatterStyle", "marker");
-            let smoothed = (scatter && bubbles.is_none() && style.starts_with("smooth"))
-                || flag(s.node, "smooth", flag(*kind, "smooth", stock_chart));
-            if smoothed && (!stock_chart || s.stroke.is_some()) {
-                ctx.issue("unsupported_pptx_chart", "Smoothed chart interpolation is unsupported; the curve is omitted and cached points/markers are retained.");
-            }
             let connected = bubbles.is_none()
-                && !smoothed
                 && (!stock_chart || s.stroke.is_some())
-                && (!scatter || matches!(style, "line" | "lineMarker"));
+                && (!scatter || matches!(style, "line" | "lineMarker" | "smooth" | "smoothMarker"));
             for (i, v) in s.values.iter().enumerate() {
                 if bubbles.as_ref().is_some_and(|b| !b.visible(s, i)) {
                     continue;
@@ -822,6 +894,16 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                         area,
                     );
                     continue;
+                };
+                let error_factor = if percent {
+                    let total: f64 = series
+                        .iter()
+                        .filter_map(|s| s.values.get(i).copied().flatten())
+                        .map(f64::abs)
+                        .sum();
+                    if total > 0. { 1. / total } else { 0. }
+                } else {
+                    1.
                 };
                 if percent {
                     let total: f64 = series
@@ -944,7 +1026,15 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
                     } else {
                         (&scale, top)
                     };
-                    errors.draw(&mut annotations, i, center, at, error_scale, area);
+                    errors.draw(
+                        &mut annotations,
+                        i,
+                        center,
+                        at,
+                        error_scale,
+                        area,
+                        error_factor,
+                    );
                 }
                 if (category_visible
                     && scale.contains(top)
@@ -1022,7 +1112,15 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
     }
     if let Some(legend) = legend {
         let style = text_style(ctx, legend, &base)?;
-        let mut entries: Vec<_> = if pie {
+        let mut entries: Vec<_> = if matches!(
+            plots[0].tag_name().name(),
+            "surfaceChart" | "surface3DChart"
+        ) {
+            three_d::legend(ctx, plot, plots[0], &groups[0].1)?
+                .into_iter()
+                .map(|(name, paint)| (name, Some(paint), None, None))
+                .collect()
+        } else if pie {
             (0..first_series.values.len())
                 .map(|i| {
                     (
@@ -1134,7 +1232,7 @@ fn read_chart(ctx: &mut Context<'_>, root: Node<'_, '_>, bounds: Rect) -> Result
             }
         }
     }
-    ctx.issue("pptx_chart_layout", "Chart cached data was imported as editable vector marks and text; automatic label placement and Office chart styling may differ.");
+    ctx.issue("pptx_chart_layout", "Native chart data and settings are retained; the Typst preview's automatic label placement and styling may differ from Office.");
     Ok(out)
 }
 
@@ -1393,6 +1491,8 @@ fn draw_series_path(
             series.stroke.clone(),
             true,
         );
+    } else if connected && series.smooth {
+        spline::draw(out, &top, series.stroke.clone(), area);
     } else if connected {
         let mut run = Vec::new();
         for pair in top.windows(2) {
@@ -1606,6 +1706,53 @@ fn axis_data(
             .map(|p| p[usize::from(!x_values)])
             .filter(|v| !logarithmic || *v > 0.),
     );
+    Ok(values)
+}
+
+fn logarithmic_values(kind: Node<'_, '_>, series: &[Series<'_>]) -> Result<Vec<f64>> {
+    let grouping = val(kind, "grouping", "standard");
+    let horizontal = matches!(kind.tag_name().name(), "barChart" | "bar3DChart")
+        && val(kind, "barDir", "col") == "bar";
+    let mut values = Vec::new();
+    if matches!(grouping, "stacked" | "percentStacked") {
+        let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
+        for i in 0..n {
+            let divisor = if grouping == "percentStacked" {
+                series
+                    .iter()
+                    .filter_map(|s| s.values.get(i).copied().flatten())
+                    .sum::<f64>()
+            } else {
+                1.
+            };
+            let mut sum = 0.;
+            for s in series {
+                if let Some(v) = s.values.get(i).copied().flatten() {
+                    ensure!(
+                        v > 0. && divisor > 0. && divisor.is_finite(),
+                        "logarithmic chart axes require positive data"
+                    );
+                    sum += v / divisor;
+                    ensure!(sum.is_finite(), "logarithmic stack exceeds numeric range");
+                    values.push(sum);
+                    for errors in &s.errors {
+                        if errors.x == horizontal {
+                            values.extend(
+                                errors
+                                    .range_scaled(i, sum, 1. / divisor)
+                                    .into_iter()
+                                    .filter(|v| *v > 0.),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for s in series {
+            values.extend(axis_data(s, false, horizontal, true)?);
+        }
+    }
     Ok(values)
 }
 
@@ -1918,7 +2065,7 @@ fn draw_radar(
     kind: Node<'_, '_>,
     series: &[Series<'_>],
     area: Rect,
-    max: f64,
+    scale: &axis::Scale,
     base: &TextStyle,
 ) -> Result<()> {
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
@@ -1932,11 +2079,11 @@ fn draw_radar(
         [center[0] + a.cos() * r, center[1] + a.sin() * r]
     };
     let grid = default_grid_stroke();
-    for ring in 1..=5 {
+    for tick in &scale.ticks {
         polyline(
             out,
             (0..n)
-                .map(|i| point(i, radius * ring as f64 / 5.))
+                .map(|i| point(i, radius * scale.fraction(*tick).clamp(0., 1.)))
                 .collect(),
             None,
             Some(grid.clone()),
@@ -1975,7 +2122,12 @@ fn draw_radar(
             .values
             .iter()
             .enumerate()
-            .map(|(i, v)| point(i, v.unwrap_or(0.).max(0.) / max * radius))
+            .map(|(i, v)| {
+                point(
+                    i,
+                    scale.fraction(v.unwrap_or(scale.low)).clamp(0., 1.) * radius,
+                )
+            })
             .collect();
         let filled = val(kind, "radarStyle", "standard") == "filled";
         polyline(
@@ -2007,6 +2159,7 @@ fn format_category(value: f64, format: &str, date1904: bool) -> String {
             | "dd/mm/yyyy"
             | "m/d/yy"
             | "mm/dd/yy"
+            | "mm-dd-yy"
             | "d-mmm"
             | "d-mmm-yy"
             | "mmm-yy"
@@ -2073,6 +2226,7 @@ fn format_category(value: f64, format: &str, date1904: bool) -> String {
         return match format.as_str() {
             "m/d/yy" => format!("{month}/{date}/{:02}", year % 100),
             "mm/dd/yy" => format!("{month:02}/{date:02}/{:02}", year % 100),
+            "mm-dd-yy" => format!("{month:02}-{date:02}-{:02}", year % 100),
             "m/d" => format!("{month}/{date}"),
             "mm/dd" => format!("{month:02}/{date:02}"),
             "mm-dd" => format!("{month:02}-{date:02}"),

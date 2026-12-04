@@ -79,6 +79,45 @@ impl Scale {
         })
     }
 
+    pub fn extended(axis: Option<Node<'_, '_>>, mut low: f64, mut high: f64) -> Result<Self> {
+        let scaling = axis.and_then(|n| child(n, "valScaling"));
+        let attr = |key: &str| {
+            scaling
+                .and_then(|n| n.attribute(key))
+                .filter(|v| *v != "auto")
+                .map(str::parse::<f64>)
+                .transpose()
+        };
+        let min = attr("min")?;
+        let max = attr("max")?;
+        low = min.unwrap_or(low);
+        high = max.unwrap_or(high);
+        if high == low && max.is_none() {
+            high = low + 1.;
+        }
+        let step = attr("majorUnit")?.unwrap_or_else(|| nice_step((high - low) / 5.));
+        ensure!(
+            step > 0. && step.is_finite(),
+            "invalid ChartEx axis interval"
+        );
+        low = min.unwrap_or((low / step).floor() * step);
+        high = max.unwrap_or((high / step).ceil() * step);
+        ensure!(
+            low.is_finite() && high.is_finite() && high > low && (high - low) / step <= 1000.,
+            "invalid ChartEx axis range"
+        );
+        let ticks = (0..=((high - low) / step + 1e-8).floor() as usize)
+            .map(|i| low + i as f64 * step)
+            .collect();
+        Ok(Self {
+            low,
+            high,
+            ticks,
+            logarithm: None,
+            reversed: false,
+        })
+    }
+
     pub fn fraction(&self, value: f64) -> f64 {
         let f = if self.logarithm.is_some() {
             if value <= 0. {

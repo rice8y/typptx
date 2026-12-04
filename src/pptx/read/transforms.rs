@@ -69,6 +69,12 @@ fn resize(element: &mut Element, scale: [f64; 2], offset: [f64; 2]) {
             table.column_widths.iter_mut().for_each(|w| *w *= scale[0]);
             table.row_heights.iter_mut().for_each(|h| *h *= scale[1]);
         }
+        Element::Chart(chart) => {
+            rect(&mut chart.bounds, scale, offset);
+            for child in &mut chart.preview {
+                resize(child, scale, offset);
+            }
+        }
         Element::Picture { bounds, clip, .. } => {
             rect(bounds, scale, offset);
             if let Some(clip) = clip {

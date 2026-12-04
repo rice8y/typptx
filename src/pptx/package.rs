@@ -9,7 +9,7 @@ use ooxmlsdk::{
         slide_part::SlidePart, theme_part::ThemePart,
     },
     schemas::{a, p},
-    sdk::PresentationDocumentType,
+    sdk::{PresentationDocumentType, SdkPart},
 };
 
 const GENERATOR: &str = concat!("Typptx ", env!("CARGO_PKG_VERSION"));
@@ -270,5 +270,10 @@ pub fn write(presentation: &Presentation) -> Result<Vec<u8>> {
         errors.is_empty(),
         "PPTX schema validation failed: {errors:?}"
     );
+    // Validation loads known XML roots into the SDK. Restore the native bytes
+    // afterward so serializing does not drop unmodeled Office extensions.
+    for (part, bytes) in media.charts {
+        part.set_data(&mut doc, bytes)?;
+    }
     Ok(doc.to_package_bytes()?)
 }

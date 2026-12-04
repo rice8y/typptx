@@ -1,5 +1,8 @@
 //! Portable presentation model. All geometry uses typographic points (1/72 inch).
+mod chart;
 mod math;
+
+pub use chart::{Chart, ChartData, ChartPart, ChartRelationship, ChartSource, ChartValues};
 
 pub use math::{
     MathBinaryBreak, MathBreakTarget, MathExpr, MathJustification, MathSettings, MathSize,
@@ -302,6 +305,7 @@ pub enum Element {
     Group(ObjectGroup),
     Text(TextBlock),
     Table(Table),
+    Chart(Box<Chart>),
     Shape(VectorShape),
     /// Each imported asset stays one PowerPoint picture. Vector assets carry
     /// SVG with a PNG preview for Office versions without SVG support.
@@ -363,6 +367,7 @@ impl Element {
             Self::Group(g) => g.elements.iter_mut().for_each(Self::clear_source_ids),
             Self::Text(t) => t.source_id.clear(),
             Self::Table(t) => t.source_id.clear(),
+            Self::Chart(c) => c.preview.iter_mut().for_each(Self::clear_source_ids),
             Self::MathSvg { source_id, .. } => source_id.clear(),
             _ => {}
         }
@@ -374,6 +379,7 @@ impl Element {
             Self::Group(g) => g.bounds,
             Self::Text(t) => t.bounds,
             Self::Table(t) => t.bounds,
+            Self::Chart(c) => c.bounds,
             Self::Shape(s) => s.bounds,
             Self::Picture { bounds, .. }
             | Self::Drawing { bounds, .. }
@@ -400,6 +406,15 @@ impl Element {
     }
 
     pub fn walk(&self) -> impl Iterator<Item = &Self> {
+        self.walk_with_previews(true)
+    }
+
+    /// Objects written to PowerPoint; excludes a native chart's Typst preview.
+    pub fn walk_native(&self) -> impl Iterator<Item = &Self> {
+        self.walk_with_previews(false)
+    }
+
+    fn walk_with_previews(&self, previews: bool) -> impl Iterator<Item = &Self> {
         let mut stack = vec![self];
         std::iter::from_fn(move || {
             loop {
@@ -410,6 +425,11 @@ impl Element {
                 }
                 if let Self::Group(g) = next {
                     stack.extend(g.elements.iter().rev());
+                }
+                if let Self::Chart(c) = next
+                    && previews
+                {
+                    stack.extend(c.preview.iter().rev());
                 }
                 return Some(next);
             }

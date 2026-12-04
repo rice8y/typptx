@@ -134,7 +134,7 @@ fn picture_markers_use_intrinsic_dimensions_and_resolve_chart_relationships() {
             matches!(&m.elements[0],Element::Picture{bytes,clip:None,..} if *bytes==bitmap(64,32))
         );
     }
-    let original = &p.slides[0].elements;
+    let original = preview_elements(&p);
     for size in ["<c:size val=\"2\"/>", "<c:size val=\"72\"/>", ""] {
         let changed = read(&chart(
             "lineChart",
@@ -142,7 +142,7 @@ fn picture_markers_use_intrinsic_dimensions_and_resolve_chart_relationships() {
             "",
             false,
         ));
-        assert_eq!(&changed.slides[0].elements, original);
+        assert_eq!(preview_elements(&changed), original);
     }
 }
 
@@ -322,7 +322,7 @@ fn tile_and_fill_dpi_do_not_resize_picture_markers() {
     ] {
         let p = read(&chart("lineChart", &marker(&fill), "", false));
         supported(&p);
-        assert_eq!(p.slides[0].elements, expected.slides[0].elements);
+        assert_eq!(preview_elements(&p), preview_elements(&expected));
     }
 }
 

@@ -4,6 +4,7 @@ pub(super) struct ErrorBars {
     pub x: bool,
     plus: Vec<Option<f64>>,
     minus: Vec<Option<f64>>,
+    center: Option<f64>,
     cap: bool,
     stroke: Option<Stroke>,
 }
@@ -44,10 +45,6 @@ impl ErrorBars {
             ),
             "unsupported chart type"
         );
-        ensure!(
-            val(kind, "grouping", "standard") != "percentStacked",
-            "error bars on percentage stacks are unsupported"
-        );
         let direction = val(node, "errDir", if horizontal { "x" } else { "y" });
         ensure!(matches!(direction, "x" | "y"), "unknown direction");
         let x = direction == "x";
@@ -58,7 +55,10 @@ impl ErrorBars {
         let values = if scatter && x { xs } else { ys };
         let mode = val(node, "errValType", "");
         ensure!(
-            matches!(mode, "fixedVal" | "percentage" | "cust"),
+            matches!(
+                mode,
+                "fixedVal" | "percentage" | "cust" | "stdDev" | "stdErr"
+            ),
             "unsupported amount type: {mode}"
         );
         let sides = val(node, "errBarType", "both");
@@ -66,11 +66,23 @@ impl ErrorBars {
             matches!(sides, "both" | "plus" | "minus"),
             "unknown error bar sides"
         );
-        let amount = value(node, "val", 0.);
+        let amount = value(node, "val", if mode == "stdDev" { 1. } else { 0. });
         ensure!(
             amount.is_finite() && amount >= 0.,
             "invalid error bar amount"
         );
+        // Office centers standard-deviation bars on the series mean, unlike
+        // standard-error bars, which remain centered on each data point.
+        let statistics = matches!(mode, "stdDev" | "stdErr")
+            .then(|| statistics(values))
+            .transpose()?;
+        let statistical_amount = statistics.map(|(_, deviation, count)| {
+            if mode == "stdDev" {
+                deviation * amount
+            } else {
+                deviation / (count as f64).sqrt()
+            }
+        });
         let amounts = |side| -> Result<Vec<Option<f64>>> {
             if sides != "both" && sides != side {
                 return Ok(Vec::new());
@@ -91,7 +103,9 @@ impl ErrorBars {
                     .iter()
                     .map(|v| {
                         v.map(|v| {
-                            if mode == "percentage" {
+                            if let Some(amount) = statistical_amount {
+                                amount
+                            } else if mode == "percentage" {
                                 v.abs() * amount / 100.
                             } else {
                                 amount
@@ -110,6 +124,7 @@ impl ErrorBars {
             x,
             plus: amounts("plus")?,
             minus: amounts("minus")?,
+            center: statistics.filter(|_| mode == "stdDev").map(|s| s.0),
             cap: !flag(node, "noEndCap", false),
             stroke: child(node, "spPr")
                 .and_then(|p| child(p, "ln"))
@@ -126,12 +141,18 @@ impl ErrorBars {
     }
 
     pub fn range(&self, i: usize, center: f64) -> [f64; 2] {
+        self.range_scaled(i, center, 1.)
+    }
+
+    pub fn range_scaled(&self, i: usize, center: f64, factor: f64) -> [f64; 2] {
+        let center = self.center.map_or(center, |v| v * factor);
         [
-            center - self.minus.get(i).copied().flatten().unwrap_or(0.),
-            center + self.plus.get(i).copied().flatten().unwrap_or(0.),
+            center - self.minus.get(i).copied().flatten().unwrap_or(0.) * factor,
+            center + self.plus.get(i).copied().flatten().unwrap_or(0.) * factor,
         ]
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         out: &mut Vec<Element>,
@@ -140,6 +161,7 @@ impl ErrorBars {
         position: [f64; 2],
         scale: &axis::Scale,
         area: Rect,
+        factor: f64,
     ) {
         let Some(stroke) = &self.stroke else {
             return;
@@ -151,7 +173,7 @@ impl ErrorBars {
                 [position[0], area.bottom() - scale.fraction(v) * area.height]
             }
         };
-        let [lo, hi] = self.range(i, center);
+        let [lo, hi] = self.range_scaled(i, center, factor);
         let [a, b] = [map(lo), map(hi)];
         if let Some([a, b]) = clip_segment(a, b, area) {
             polyline(out, vec![a, b], None, Some(stroke.clone()), false);
@@ -171,4 +193,29 @@ impl ErrorBars {
             }
         }
     }
+}
+
+fn statistics(values: &[Option<f64>]) -> Result<(f64, f64, usize)> {
+    let data: Vec<_> = values.iter().flatten().copied().collect();
+    ensure!(
+        data.len() >= 2,
+        "statistical error bars require at least two numeric values"
+    );
+    // Center and scale first to avoid squaring large values or losing small
+    // differences in a large-offset dataset.
+    let scale = data.iter().map(|v| v.abs()).fold(0_f64, f64::max).max(1.);
+    let mut mean = 0.;
+    let mut m2 = 0.;
+    for (i, &v) in data.iter().enumerate() {
+        let delta = v / scale - mean;
+        mean += delta / (i + 1) as f64;
+        m2 += delta * (v / scale - mean);
+    }
+    let mean = mean * scale;
+    let deviation = (m2.max(0.) / (data.len() - 1) as f64).sqrt() * scale;
+    ensure!(
+        mean.is_finite() && deviation.is_finite(),
+        "statistical error bars exceed numeric range"
+    );
+    Ok((mean, deviation, data.len()))
 }

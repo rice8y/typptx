@@ -16,7 +16,7 @@ fn read(plot: &str, settings: &str, root: &str) -> Presentation {
 }
 
 fn signature(p: &Presentation) -> serde_json::Value {
-    serde_json::to_value(&p.slides).unwrap()
+    serde_json::to_value(preview_elements(p)).unwrap()
 }
 
 fn series(extra: &str) -> String {

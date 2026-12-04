@@ -145,6 +145,25 @@ fn elements(p: &Presentation) -> Vec<&Element> {
         .collect()
 }
 
+// Compare rendering independently of preserved native XML: equivalent Office
+// settings may have different source spellings and dependency graphs.
+fn preview_elements(p: &Presentation) -> Vec<&Element> {
+    fn append<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
+        if let Element::Chart(chart) = e {
+            for e in &chart.preview {
+                append(e, out);
+            }
+        } else {
+            out.push(e);
+        }
+    }
+    let mut out = Vec::new();
+    for e in p.slides.iter().flat_map(|s| &s.elements) {
+        append(e, &mut out);
+    }
+    out
+}
+
 #[test]
 fn paragraphs_lists_tables_and_math_remain_native_after_a_roundtrip() {
     let p = compile(
@@ -2023,7 +2042,7 @@ fn cached_charts_become_native_marks_labels_and_legends() {
 #[test]
 fn charts_without_cached_data_and_unknown_plot_types_stay_diagnosed() {
     for chart in [
-        "<c:surfaceChart/>",
+        "<c:futureChart/>",
         "<c:barChart><c:ser><c:val><c:numRef><c:f>Sheet1!A1</c:f></c:numRef></c:val></c:ser></c:barChart>",
         "<c:lineChart><c:ser><c:val><c:numLit><c:pt idx=\"1000000000\"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>",
     ] {
@@ -2825,29 +2844,18 @@ fn error_bars_keep_fixed_percentage_and_cached_asymmetric_amounts() {
 }
 
 #[test]
-fn unsupported_smoothed_curves_and_uncached_error_bars_are_not_silently_replaced() {
-    for extra in [
-        "<c:smooth val=\"1\"/>",
-        "<c:errBars><c:errValType val=\"cust\"/><c:errBarType val=\"plus\"/><c:plus><c:numRef><c:f>Sheet1!A1:A3</c:f></c:numRef></c:plus></c:errBars>",
-    ] {
-        let series = chart_series(&[1., 2., 3.]).replace("</c:ser>", &format!("{extra}</c:ser>"));
-        let chart = format!(
-            "<c:lineChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx>"
-        );
-        let p = pptx::read(&chart_fixture(&chart)).unwrap();
-        assert!(
-            p.diagnostics
-                .iter()
-                .any(|d| d.code == "unsupported_pptx_chart")
-        );
-        if extra.contains("smooth") {
-            assert!(
-                !elements(&p).iter().any(
-                    |e| matches!(e,Element::Shape(s) if s.fill.is_none() && s.stroke.is_some())
-                )
-            );
-        }
-    }
+fn uncached_custom_error_bars_are_not_silently_replaced() {
+    let extra = "<c:errBars><c:errValType val=\"cust\"/><c:errBarType val=\"plus\"/><c:plus><c:numRef><c:f>Sheet1!A1:A3</c:f></c:numRef></c:plus></c:errBars>";
+    let series = chart_series(&[1., 2., 3.]).replace("</c:ser>", &format!("{extra}</c:ser>"));
+    let chart = format!(
+        "<c:lineChart>{series}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart><c:catAx><c:axId val=\"1\"/></c:catAx><c:valAx><c:axId val=\"2\"/></c:valAx>"
+    );
+    let p = pptx::read(&chart_fixture(&chart)).unwrap();
+    assert!(
+        p.diagnostics
+            .iter()
+            .any(|d| d.code == "unsupported_pptx_chart")
+    );
 }
 
 #[test]
@@ -2954,3 +2962,9 @@ fn closed_bezier_paths_do_not_gain_typst_smoothing_segments() {
         vec![[255, 255, 255, 255], [0, 0, 255, 255], [255, 255, 255, 255]]
     );
 }
+
+#[path = "pptx_import/chart_completion.rs"]
+mod chart_completion;
+
+#[path = "pptx_import/native_charts.rs"]
+mod native_charts;

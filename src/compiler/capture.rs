@@ -175,8 +175,19 @@ struct CellContinuation {
     text_styles: Vec<(Location, bool, f64, f64, f64)>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ChartSpan {
+    pub page: usize,
+    pub start: usize,
+    pub end: Option<usize>,
+    pub payload: String,
+    pub transform: [f64; 6],
+}
+
 #[derive(Default, Clone)]
 pub struct Capture {
+    pub(crate) charts: Vec<ChartSpan>,
+    chart_stack: Vec<usize>,
     /// An enclosing rotation/reflection requires tables to use native text and
     /// shapes, because PowerPoint ignores those transforms on graphic frames.
     pub(crate) grouped_tables: bool,
@@ -288,6 +299,41 @@ impl Capture {
             let xy = (position_global.x.to_pt(), position_global.y.to_pt());
             match item {
                 FrameItem::Tag(Tag::Start(content, _)) => {
+                    if content.elem().name() == "metadata"
+                        && let Ok(Value::Dict(value)) = content.field_by_name("value")
+                        && let Ok(Value::Str(kind)) = value.get("typptx")
+                    {
+                        if kind.as_str() == "chart-start" {
+                            let payload = match value.get("payload") {
+                                Ok(Value::Str(s)) => s.to_string(),
+                                _ => String::new(),
+                            };
+                            self.chart_stack.push(self.charts.len());
+                            self.charts.push(ChartSpan {
+                                page,
+                                start: self.pages[page].len(),
+                                end: None,
+                                payload,
+                                transform: [
+                                    transform.sx.get(),
+                                    transform.ky.get(),
+                                    transform.kx.get(),
+                                    transform.sy.get(),
+                                    xy.0,
+                                    xy.1,
+                                ],
+                            });
+                            continue;
+                        }
+                        if kind.as_str() == "chart-end" {
+                            if let Some(index) = self.chart_stack.pop()
+                                && self.charts[index].page == page
+                            {
+                                self.charts[index].end = Some(self.pages[page].len());
+                            }
+                            continue;
+                        }
+                    }
                     if content.elem().name() == "metadata"
                         && let Ok(Value::Dict(value)) = content.field_by_name("value")
                         && let Ok(source) = value.get("typptx-table-region")

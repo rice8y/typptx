@@ -36,6 +36,65 @@ impl Relationship {
 pub(super) type Relationships = BTreeMap<String, Relationship>;
 
 impl Package {
+    pub(super) fn from_chart(source: &crate::ir::ChartSource) -> Result<Self> {
+        let mut package = Self {
+            parts: BTreeMap::new(),
+            content_types: BTreeMap::new(),
+            default_content_types: BTreeMap::new(),
+        };
+        ensure!(source.parts.len() <= 512, "chart has too many dependencies");
+        let mut total = 0u64;
+        for part in &source.parts {
+            let key = part_key(&part.path)?;
+            total += part.data.len() as u64;
+            ensure!(
+                part.data.len() as u64 <= MAX_PART && total <= MAX_PACKAGE,
+                "chart dependencies exceed the package limits"
+            );
+            ensure!(
+                package
+                    .parts
+                    .insert(key.clone(), part.data.clone())
+                    .is_none(),
+                "duplicate chart dependency"
+            );
+            package
+                .content_types
+                .insert(key.clone(), part.content_type.clone());
+            let (dir, name) = key.rsplit_once('/').unwrap_or(("", &key));
+            let rel_path = if dir.is_empty() {
+                format!("_rels/{name}.rels")
+            } else {
+                format!("{dir}/_rels/{name}.rels")
+            };
+            let mut xml = String::from(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+            );
+            for r in &part.relationships {
+                let target = if r.external {
+                    r.target.clone()
+                } else {
+                    format!("/{}", r.target)
+                };
+                let escape = crate::pptx::chart::escape;
+                xml.push_str(&format!(
+                    "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"{}/>",
+                    escape(&r.id),
+                    escape(&r.kind),
+                    escape(&target),
+                    if r.external {
+                        " TargetMode=\"External\""
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            xml.push_str("</Relationships>");
+            package.parts.insert(rel_path, xml.into_bytes());
+        }
+        Ok(package)
+    }
+
     pub fn new(bytes: &[u8]) -> Result<Self> {
         ensure!(
             bytes.len() as u64 <= MAX_PACKAGE,
@@ -132,7 +191,7 @@ impl Package {
             .with_context(|| format!("invalid XML part: {path}"))
     }
 
-    fn xml_text(&self, path: &str) -> Result<String> {
+    pub fn xml_text(&self, path: &str) -> Result<String> {
         let data = self.data(path)?;
         ensure!(
             data.len() <= 16 * 1024 * 1024,

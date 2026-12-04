@@ -72,6 +72,16 @@ Text reflows by default; diagrams and ambiguous layouts retain their coordinates
 
 The default output uses **Touying 0.8.0**. Use `--typst-format plain` for package-free Typst without a separate theme. Load extracted fonts with `--font-path assets/fonts` when compiling.
 
+### Imported charts
+
+Imported charts retain their native chart XML, data caches, embedded workbook, theme, and related assets. Converting the generated Typst back to PowerPoint writes a native chart with its original settings, including 3D view parameters.
+
+The generated `assets/chart-*.json` files contain the chart IR. Existing values, category names, and series titles can be edited in `data[].values.points`; numeric blanks use `null`. Export updates the chart caches and corresponding cells in an embedded `.xlsx` workbook. Keep data identities, formulas, and workbook-bound range lengths unchanged. Formula cells and external workbook links cannot be overwritten through this interface, and spreadsheet formulas are not recalculated.
+
+Typst displays a generated vector preview. After editing the JSON, export to PPTX and reimport to regenerate that preview; editing preview shapes does not change the native chart data. The metadata and JSON files must stay with the generated Typst source for native round trips.
+
+3D previews use the specified rotation, field of view, right-angle axes, height, and depth ratios. Camera fitting, lighting, smooth-curve interpolation, and automatic layout are approximations. Geographic map charts remain unsupported.
+
 ### Themes and slide masters
 
 Repeated backgrounds and decorations become shared PowerPoint slide masters, editable under **View → Slide Master**.

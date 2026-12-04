@@ -160,17 +160,18 @@ fn main() -> Result<()> {
         }
     }
     use typptx::ir::Element;
-    let (mut text, mut tables, mut shapes, mut pictures, mut fallbacks, mut svg_math) =
-        (0, 0, 0, 0, 0, 0);
+    let (mut text, mut tables, mut charts, mut shapes, mut pictures, mut fallbacks, mut svg_math) =
+        (0, 0, 0, 0, 0, 0, 0);
     for element in presentation
         .slides
         .iter()
-        .flat_map(|s| s.elements.iter().flat_map(Element::walk))
+        .flat_map(|s| s.elements.iter().flat_map(Element::walk_native))
     {
         match element {
             Element::Linked { .. } | Element::Group(_) => {}
             Element::Text(_) => text += 1,
             Element::Table(_) => tables += 1,
+            Element::Chart(_) => charts += 1,
             Element::Shape(_) => shapes += 1,
             Element::Picture { .. } => pictures += 1,
             Element::Drawing { .. } => fallbacks += 1,
@@ -178,7 +179,7 @@ fn main() -> Result<()> {
         }
     }
     eprintln!(
-        "Wrote {} ({} slides; {text} text boxes, {tables} tables, {shapes} shapes, {pictures} original pictures, {svg_math} SVG equations, {fallbacks} image fallbacks)",
+        "Wrote {} ({} slides; {text} text boxes, {tables} tables, {charts} charts, {shapes} shapes, {pictures} original pictures, {svg_math} SVG equations, {fallbacks} image fallbacks)",
         output.display(),
         presentation.slides.len()
     );
