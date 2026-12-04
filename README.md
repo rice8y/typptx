@@ -67,28 +67,9 @@ theme/
   typography.typ
   layouts.typ
 assets/         # images and fonts, when needed
-figures/        # editable Typst drawings, when needed
 ```
 
-In the default Touying output, edit titles, paragraphs, lists, photo paths, and table cells in `slides.typ`. For example, adding a line to an agenda extends the numbered list:
-
-```typst
-#slide(layout: "Agenda 2", title: [Agenda])[
-  + Introductions
-
-  + Discussion
-
-  + Next steps
-]
-```
-
-Every slide uses the same `slide` function. Slide numbers follow the order of the calls. Animation steps share a number. An internal link follows its destination’s optional `anchor` when you move the slide. The `layout` string is the PowerPoint layout name, with a descriptive fallback for unnamed layouts. The theme stores each layout's rendering function in `slide-layouts`. Slides that share a name and formatting reuse that function. If a slide needs a different rendering under the same name, its call selects a `variant`.
-
-In a PowerPoint comparison layout with two heading and text pairs, edit each column's `heading` and `body` together in `left-column` or `right-column`.
-
-Edit `theme/typography.typ` for common text styles and `theme/layouts.typ` for master backgrounds. A photo argument such as `photo: path("assets/image-004.jpg")` can be replaced directly. The layout applies rectangular crops. An image with a custom mask uses an SVG asset containing that mask.
-
-For a grouped drawing or an overlapping diagram, open the `.typ` file referenced by its `figure` argument to edit its geometry and labels. Lists with custom numbering or restarts retain explicit Typst constructors. Package-free `plain` output keeps its layout functions in the main source.
+Edit `theme/typography.typ` to change fonts, sizes, and spacing.
 
 Text reflows by default; diagrams and ambiguous layouts retain their coordinates. Use `--typst-layout fixed` to preserve source positions throughout.
 
