@@ -1,13 +1,13 @@
 //! The compiler host. File, package, and font resolution follow Typst's CLI.
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use typst::diag::FileResult;
+use anyhow::{Context, Result};
+use typst::diag::{FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Dict, Duration, IntoValue};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
-use typst::{Library, World, WorldExt};
+use typst::{Library, LibraryBuilder, LibraryExt, World, WorldExt};
 use typst_kit::datetime::Time;
 use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::{FileStore, FsRoot, SystemFiles};
@@ -31,6 +31,22 @@ impl CompilerWorld {
         font_paths: &[PathBuf],
         inputs: &[(String, String)],
     ) -> Result<Self> {
+        Self::with_library(
+            input,
+            root,
+            font_paths,
+            inputs,
+            LibraryBuilder::from_routines(&crate::compiler::semantics::ROUTINES),
+        )
+    }
+
+    fn with_library(
+        input: &Path,
+        root: Option<&Path>,
+        font_paths: &[PathBuf],
+        inputs: &[(String, String)],
+        library: LibraryBuilder,
+    ) -> Result<Self> {
         let input = input
             .canonicalize()
             .with_context(|| format!("cannot open {}", input.display()))?;
@@ -51,11 +67,7 @@ impl CompilerWorld {
             .map(|(k, v)| (k.as_str().into(), v.as_str().into_value()))
             .collect();
         Ok(Self {
-            library: LazyHash::new(
-                typst::LibraryBuilder::from_routines(&crate::compiler::semantics::ROUTINES)
-                    .with_inputs(inputs)
-                    .build(),
-            ),
+            library: LazyHash::new(library.with_inputs(inputs).build()),
             fonts,
             files: FileStore::new(SystemFiles::new(
                 FsRoot::new(root.clone()),
@@ -70,17 +82,34 @@ impl CompilerWorld {
     pub fn compile(&self) -> Result<(PagedDocument, Vec<String>)> {
         let result = typst::compile::<PagedDocument>(self);
         let warnings = result.warnings.iter().map(|d| self.diagnostic(d)).collect();
-        match result.output {
-            Ok(document) => Ok((document, warnings)),
-            Err(errors) => bail!(
-                "{}",
-                errors
-                    .iter()
-                    .map(|d| self.diagnostic(d))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
-        }
+        Ok((
+            result.output.map_err(|errors| self.errors(&errors))?,
+            warnings,
+        ))
+    }
+
+    /// Compile with Typst's standard layout rules for PDF output.
+    pub fn compile_pdf(
+        input: &Path,
+        root: Option<&Path>,
+        font_paths: &[PathBuf],
+        inputs: &[(String, String)],
+    ) -> Result<(Vec<u8>, Vec<String>)> {
+        let world = Self::with_library(input, root, font_paths, inputs, Library::builder())?;
+        let (document, warnings) = world.compile()?;
+        let pdf = typst_pdf::pdf(&document, &Default::default())
+            .map_err(|errors| world.errors(&errors))?;
+        Ok((pdf, warnings))
+    }
+
+    fn errors(&self, errors: &[SourceDiagnostic]) -> anyhow::Error {
+        anyhow::Error::msg(
+            errors
+                .iter()
+                .map(|d| self.diagnostic(d))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     }
 
     /// Resolve diagnostic spans using the same world that compiled the document.
